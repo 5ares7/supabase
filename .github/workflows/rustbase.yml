@@ -1,0 +1,58 @@
+name: rustbase
+
+on:
+  pull_request:
+    paths:
+      - 'rustbase/**'
+      - '.github/workflows/rustbase.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'rustbase/**'
+      - '.github/workflows/rustbase.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rustbase-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rustbase
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CARGO_TERM_COLOR: always
+      RB_TEST_ADMIN_URL: host=127.0.0.1 port=5432 user=postgres password=ci-only-password dbname=postgres
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          sparse-checkout: |
+            rustbase
+            .github
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --locked
