@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use super::{
     headers::{self, Count, Media, Prefer, Resolution},
     query::{self, Query},
-    render::{Binds, Renderer},
+    render::Renderer,
     respond,
 };
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
     db,
     error::ApiError,
     schema::{Relation, SchemaCache},
-    sql::{qualified, quote_ident},
+    sql::{Binds, qualified, quote_ident},
 };
 
 /// Rows with different column sets need their own statement so that the

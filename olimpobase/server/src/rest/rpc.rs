@@ -14,7 +14,7 @@ use super::{
     headers::{self, Format},
     query::{self, Query},
     read::{self, PageRequest, Source},
-    render::{Binds, Renderer},
+    render::Renderer,
     respond::{self, Page},
 };
 use crate::{
@@ -23,7 +23,7 @@ use crate::{
     db,
     error::ApiError,
     schema::{Function, Returns, SchemaCache},
-    sql::{qualified, quote_ident},
+    sql::{Binds, qualified, quote_ident},
 };
 
 const RESERVED: [&str; 6] = ["select", "order", "limit", "offset", "and", "or"];

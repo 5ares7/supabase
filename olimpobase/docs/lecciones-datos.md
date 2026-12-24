@@ -151,3 +151,35 @@ que evita repetirlo.
 - **Corrección:** la prueba toma el mismo cerrojo alrededor de su migración.
 - **Test:** la suite completa en paralelo.
 - **Regla:** toda migración de prueba se hace con el cerrojo del arnés.
+
+## D-018 — La paginación con `offset` devolvía páginas vacías
+
+- **Síntoma:** `first: 2, offset: 2` sobre cuatro filas devolvía `edges: []`.
+- **Causa raíz:** `row_number()` se calcula antes de que `offset` descarte filas, y la página se recortaba con `_ob_rn <= tamaño`.
+- **Corrección:** el corte es `offset + tamaño`, también para `hasNextPage`.
+- **Test:** `pages_forwards_and_backwards_with_ties_and_nulls`.
+- **Regla:** las funciones de ventana numeran antes de `limit`/`offset`; probar cada combinación de paginación.
+
+## D-019 — Un campo inexistente con argumentos daba un error engañoso
+
+- **Síntoma:** `rename_author(target: 1)` en `Query` respondía «unknown field "target"» en vez de decir que el campo no existe.
+- **Causa raíz:** los argumentos se coercían contra una lista vacía antes de comprobar el campo.
+- **Corrección:** el campo se comprueba primero.
+- **Test:** `functions_become_fields`.
+- **Regla:** validar el nombre antes que sus partes.
+
+## D-020 — Los enumerados podían romper el esquema o revelar tipos ajenos
+
+- **Síntoma:** detectado en revisión: se publicaban todos los enumerados de la base, incluidos los de esquemas no expuestos, y uno con etiquetas no válidas dejaba columnas apuntando a un tipo inexistente.
+- **Causa raíz:** el catálogo de enumerados no se filtraba por uso ni por nombre.
+- **Corrección:** solo se publican los que alcanza el rol; los innombrables son `Opaque`; las tablas no pueden tomar nombres reservados.
+- **Test:** `names_graphql_cannot_express_do_not_break_the_schema`.
+- **Regla:** lo que se publica en un esquema se deriva de lo que el rol ve, no del catálogo entero.
+
+## D-021 — Disco lleno durante la compilación (entorno)
+
+- **Síntoma:** «No space left on device» al ejecutar clippy.
+- **Causa raíz:** varios árboles de trabajo compilan a la vez, cada `target` de 7 a 19 GB.
+- **Corrección:** se borró la caché incremental propia y se compila con `CARGO_INCREMENTAL=0`; no se tocaron los `target` ajenos.
+- **Test:** compilación y pruebas posteriores completas.
+- **Regla:** en máquinas compartidas, compilar sin incremental y vigilar el disco.
