@@ -45,6 +45,16 @@ pub fn metadata(value: Option<Value>) -> Result<Map<String, Value>, AuthError> {
     }
 }
 
+/// E.164 digits without the plus sign, as upstream stores them.
+pub fn phone(raw: &str) -> Result<String, AuthError> {
+    let digits = raw.trim().strip_prefix('+').unwrap_or(raw.trim());
+    let digits: String = digits.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
+    let valid = (7..=15).contains(&digits.len())
+        && digits.starts_with(|c: char| ('1'..='9').contains(&c))
+        && digits.chars().all(|c| c.is_ascii_digit());
+    if valid { Ok(digits) } else { Err(AuthError::validation("Invalid phone number format (E.164 required)")) }
+}
+
 /// Database roles an administrator may give a user. `service_role` is never one.
 pub fn user_role(role: &str) -> Result<&'static str, AuthError> {
     [ROLE_AUTHENTICATED, ROLE_ANON]

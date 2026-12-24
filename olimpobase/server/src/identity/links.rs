@@ -22,6 +22,10 @@ pub enum Kind {
     EmailChangeCurrent,
     /// Code that lets a signed in user change the password.
     Reauthentication,
+    /// Code for signing in with a phone number.
+    Sms,
+    /// Code that proves a new phone number.
+    PhoneChange,
 }
 
 impl Kind {
@@ -34,6 +38,8 @@ impl Kind {
             Self::EmailChange => "email_change",
             Self::EmailChangeCurrent => "email_change_current",
             Self::Reauthentication => "reauthentication",
+            Self::Sms => "sms",
+            Self::PhoneChange => "phone_change",
         }
     }
 
@@ -46,6 +52,8 @@ impl Kind {
             Self::Invite => "invite",
             Self::EmailChange | Self::EmailChangeCurrent => "email_change",
             Self::Reauthentication => "reauthentication",
+            Self::Sms => "sms",
+            Self::PhoneChange => "phone_change",
         }
     }
 
@@ -159,10 +167,11 @@ pub async fn issue(
     )
     .await?;
     let sent_column = match kind {
-        Kind::Confirmation | Kind::Invite | Kind::Magiclink => "confirmation_sent_at",
+        Kind::Confirmation | Kind::Invite | Kind::Magiclink | Kind::Sms => "confirmation_sent_at",
         Kind::Recovery => "recovery_sent_at",
         Kind::EmailChange | Kind::EmailChangeCurrent => "email_change_sent_at",
         Kind::Reauthentication => "reauthentication_sent_at",
+        Kind::PhoneChange => "phone_change_sent_at",
     };
     tx.execute(&format!("update auth.users set {sent_column} = now() where id = $1"), &[&user]).await?;
     Ok(Issued { kind, token, code })
@@ -274,13 +283,21 @@ pub async fn issue_auth_code(tx: &Transaction<'_>, flow: Uuid) -> Result<String,
     Ok(code)
 }
 
-/// Redeem an authorization code; returns the user and authentication method.
-pub async fn redeem_auth_code(tx: &Transaction<'_>, code: &str, verifier: &str) -> Result<(Uuid, String), AuthError> {
+/// What an authorization code stood for.
+pub struct Redeemed {
+    pub user: Uuid,
+    pub method: String,
+    pub flow: Uuid,
+    /// Sealed provider tokens of an external sign in.
+    pub provider_tokens: Option<Vec<u8>>,
+}
+
+pub async fn redeem_auth_code(tx: &Transaction<'_>, code: &str, verifier: &str) -> Result<Redeemed, AuthError> {
     let row = tx
         .query_opt(
             "delete from auth.flow_state where auth_code_hash = $1 \
              and auth_code_issued_at > now() - make_interval(secs => $2) \
-             returning user_id, authentication_method, code_challenge, code_challenge_method",
+             returning user_id, authentication_method, code_challenge, code_challenge_method, id, provider_tokens",
             &[&crypto::sha256_hex(code), &AUTH_CODE_LIFETIME_SECS],
         )
         .await?
@@ -290,7 +307,7 @@ pub async fn redeem_auth_code(tx: &Transaction<'_>, code: &str, verifier: &str) 
         // Returning early rolls the delete back: a guess does not burn the code.
         return Err(AuthError::bad_code_verifier());
     }
-    Ok((row.get(0), row.get(1)))
+    Ok(Redeemed { user: row.get(0), method: row.get(1), flow: row.get(4), provider_tokens: row.get(5) })
 }
 
 fn verifier_matches(challenge: &str, method: &str, verifier: &str) -> bool {
@@ -326,6 +343,6 @@ mod tests {
     fn verification_types_map_to_stored_kinds() {
         assert!(Kind::accepted("email").unwrap().contains(&Kind::Confirmation));
         assert_eq!(Kind::accepted("recovery").unwrap(), [Kind::Recovery]);
-        assert!(Kind::accepted("sms").is_err());
+        assert!(Kind::accepted("sms").is_err(), "phone codes are looked up by phone, not email");
     }
 }

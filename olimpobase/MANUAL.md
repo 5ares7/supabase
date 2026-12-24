@@ -1,150 +1,215 @@
 # Manual de procedimientos y recursos — Olimpobase
 
-Guía operativa: cómo levantar el entorno, probar, configurar, desplegar y mantener Olimpobase.
-La arquitectura y las decisiones están en [`BLUEPRINT.md`](BLUEPRINT.md); los errores encontrados y
-sus causas, en [`LECCIONES.md`](LECCIONES.md).
+Cómo instalar, usar, mantener y desarrollar Olimpobase. La arquitectura está en
+[`BLUEPRINT.md`](BLUEPRINT.md); el contrato de cada servicio, en
+[`docs/PROTOCOLO.md`](docs/PROTOCOLO.md); los errores encontrados, en [`LECCIONES.md`](LECCIONES.md).
 
 ## 1. Recursos
 
-| Recurso | Ubicación | Uso |
-| --- | --- | --- |
-| Código del servidor | `server/src/` | Ver mapa de módulos abajo |
-| Bootstrap de la base | `db/bootstrap.sql` | Roles y funciones `auth.*`; idempotente |
-| Fixtures de prueba | `server/tests/fixtures.sql` | Tablas `todos` (RLS) y `notes` (pública) |
-| Tests de integración | `server/tests/rest_api.rs` | API completa contra Postgres real |
-| Postgres local | `scripts/dev-db.sh` | Inicia un clúster desechable en el puerto 54329 |
-| Variables de entorno | `.env.example` | Plantilla; el `.env` real nunca se versiona |
-| CI | `../.github/workflows/olimpobase.yml` | fmt + clippy + tests con Postgres 16 |
-
-Mapa de módulos:
-
-| Módulo | Responsabilidad |
+| Recurso | Ubicación |
 | --- | --- |
-| `config.rs` | Lee y valida variables `OB_*` |
-| `error.rs` | Errores de la API y traducción de SQLSTATE a HTTP |
-| `sql.rs` | Citado de identificadores |
-| `schema.rs` | Cache de tablas, vistas y columnas del esquema expuesto |
-| `query.rs` | Gramática de `select`, filtros, `order`, `limit`, `offset` → SQL parametrizado |
-| `auth.rs` | Verificación de JWT, roles permitidos, emisión de tokens |
-| `db.rs` | Transacción por petición con rol, claims y timeout locales |
-| `ratelimit.rs` | Token bucket por IP |
-| `api.rs` | Handlers HTTP |
-| `lib.rs` | Estado compartido y router con middleware |
-| `main.rs` | CLI: `serve` y `token` |
+| Servidor | `server/src/`; una carpeta por servicio |
+| Panel Olimpo | `panel/`; se compila y viaja dentro del binario |
+| Migraciones | `db/migrations/`; van dentro del binario |
+| Instalación y operación | `deploy/` |
+| Pruebas con el cliente oficial | `compat/` |
+| Integración y publicación | `../.github/workflows/olimpobase.yml` |
 
-## 2. Requisitos
+En el servidor instalado:
 
-- Rust ≥ 1.88 (`rustup update stable`).
-- PostgreSQL ≥ 14 con binarios `initdb`, `pg_ctl`, `psql`.
+| Qué | Dónde |
+| --- | --- |
+| Configuración y secretos | `/etc/olimpobase/olimpobase.env` (solo `root`) |
+| Archivos y funciones | `/var/lib/olimpobase` |
+| Respaldos | `/var/backups/olimpobase` |
+| Llave de los secretos de `vault` | `olimpo_vault.key`, en la carpeta de datos de PostgreSQL |
+| Operación | `olimpobase-ctl` |
 
-## 3. Entorno local paso a paso
+## 2. Instalar en el clúster
 
-```bash
-cd olimpobase
-
-# 1. Postgres desechable. Imprime la variable OB_TEST_ADMIN_URL a exportar.
-eval "$(scripts/dev-db.sh start)"
-
-# 2. Base de desarrollo con roles y tablas de ejemplo.
-psql -h /tmp -p 54329 -U postgres -c "create database olimpobase_dev"
-psql -h /tmp -p 54329 -U postgres -d olimpobase_dev -v ON_ERROR_STOP=1 \
-  -f db/bootstrap.sql -f server/tests/fixtures.sql
-PW=$(openssl rand -hex 24)
-psql -h /tmp -p 54329 -U postgres -c "alter role authenticator password '$PW'"
-
-# 3. Archivo .env (ignorado por git). Los valores con espacios van entre comillas.
-cp .env.example .env
-#   OB_DATABASE_URL="host=127.0.0.1 port=54329 user=authenticator password=<PW> dbname=olimpobase_dev"
-#   OB_JWT_SECRET=<salida de: openssl rand -base64 48>
-chmod 600 .env
-
-# 4. Arrancar.
-cargo run --release -- serve
-```
-
-## 4. Uso de la API
+Se ejecuta en el nodo Proxmox donde vivirá el contenedor. Crea uno nuevo llamado `olimpobase`; no
+toca ningún otro.
 
 ```bash
-set -a; . ./.env; set +a
-ANON=$(cargo run -q --release -- token --role anon --days 365)
-USER=$(cargo run -q --release -- token --role authenticated \
-        --sub 11111111-2222-4333-8444-555555555555 --days 1)
-
-curl -s localhost:8080/rest/v1/notes?select=slug -H "apikey: $ANON"
-curl -s -X POST 'localhost:8080/rest/v1/todos?select=id,title' \
-     -H "authorization: Bearer $USER" -H 'content-type: application/json' \
-     -d '{"title":"comprar pan"}'
-curl -s 'localhost:8080/rest/v1/todos?done=is.false&order=id.desc&limit=10' \
-     -H "authorization: Bearer $USER" -H 'prefer: count=exact' -i
-curl -s -X PATCH 'localhost:8080/rest/v1/todos?id=eq.1' \
-     -H "authorization: Bearer $USER" -H 'content-type: application/json' -d '{"done":true}'
-curl -s -X DELETE 'localhost:8080/rest/v1/todos?id=eq.1' -H "authorization: Bearer $USER"
+V=0.3.0; B=https://github.com/5ares7/supabase/releases/download/olimpobase-v$V
+mkdir -p /root/olimpobase && cd /root/olimpobase
+curl -fsSLO "$B/olimpobase-$V-linux-x86_64.tar.gz" && curl -fsSLO "$B/crear-ct.sh" && curl -fsSLO "$B/SHA256SUMS"
+sha256sum -c SHA256SUMS && bash crear-ct.sh --paquete "olimpobase-$V-linux-x86_64.tar.gz"
 ```
 
-## 5. Exponer una tabla nueva
+| Opción | Efecto |
+| --- | --- |
+| `--simular` | Muestra lo que haría sin cambiar nada |
+| `--url https://datos.ejemplo.com` | Dirección pública, cuando se publica por el túnel |
+| `--almacen NOMBRE` | Almacenamiento del disco (`local-zfs` si no se indica) |
+| `--replica NODO` | Copia el disco a otro nodo cada 30 minutos |
+| `--id N` | Número del contenedor |
 
-1. Crear la tabla con una migración (como superusuario o dueño del esquema).
-2. Si guarda datos por usuario: `enable row level security` y políticas con `auth.uid()`.
-3. `GRANT` solo lo necesario a `anon` / `authenticated` / `service_role`. Sin grant, la API
-   responde 403.
-4. Recargar el cache: `curl -X POST localhost:8080/admin/schema/reload -H "apikey: $SERVICE"`.
-
-## 6. Pruebas
+Al terminar imprime la dirección. Las credenciales se ven con:
 
 ```bash
-eval "$(scripts/dev-db.sh start)"      # define OB_TEST_ADMIN_URL
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test                             # unitarios + integración
+pct exec <número> -- olimpobase-ctl credenciales
 ```
 
-Los tests de integración crean y borran la base `olimpobase_test`. Si `OB_TEST_ADMIN_URL` no está
-definida, fallan con un mensaje explícito en lugar de saltarse.
+**Publicar en internet:** apuntar una ruta del túnel a `http://<contenedor>:8080` y volver a ejecutar
+el mismo comando con `--url`. Así el servidor confía en la IP que informa el túnel y firma los
+enlaces con la dirección correcta. No publique el puerto directamente.
 
-## 7. Configuración
+**Sin Proxmox:** en cualquier Debian 13, descomprimir el paquete y ejecutar `./instalar.sh` como
+`root`.
 
-Todas las variables están en `.env.example` con su valor por defecto. Las críticas:
+## 3. Actualizar y revertir
 
-| Variable | Obligatoria | Nota |
+Es el mismo comando con la versión nueva. Antes de cambiar nada se toma un punto de retorno del
+contenedor y un respaldo. Si la versión nueva no responde, el instalador repone la anterior.
+
+Las migraciones solo avanzan. Para volver a una versión anterior después de que una versión nueva
+haya funcionado, restaure el respaldo previo a la actualización.
+
+## 4. Primeros pasos en el panel
+
+1. **Tablas › Crear tabla.** Elija quién llega a ella por la API. Con RLS y sin políticas, nadie ve
+   filas.
+2. **Políticas › Crear política.** Hay ejemplos listos: cada usuario sus filas, lectura pública,
+   administradores.
+3. **API.** Dirección, llaves y ejemplos con sus propias tablas.
+
+```js
+import { createClient } from '@supabase/supabase-js'
+
+const db = createClient('https://datos.ejemplo.com', LLAVE_PUBLICA)
+await db.auth.signInWithPassword({ email, password })
+const { data, error } = await db.from('pedidos').select('id, cliente(nombre)').limit(20)
+```
+
+La llave `anon` es pública y va en la aplicación. La `service_role` ignora las políticas: solo en
+servidores propios.
+
+| Sección | Para qué |
+| --- | --- |
+| Tablas, SQL, Base de datos | Datos, estructura, funciones, disparadores, índices, extensiones |
+| Usuarios, Políticas | Quién entra y qué ve |
+| Archivos | Depósitos, subida, enlaces |
+| Funciones | Código TypeScript con su dirección, variables y registros |
+| Tiempo real | Probar canales |
+| Automatizar | Tareas a una hora, colas, avisos a otros sistemas |
+| Secretos | Claves que usa el SQL |
+| Registros, Asesor | Peticiones y revisiones de seguridad y rendimiento |
+
+## 5. Correo
+
+Sin correo no llegan las confirmaciones ni la recuperación de contraseña. En
+`/etc/olimpobase/olimpobase.env`:
+
+```
+OB_SMTP_HOST=smtp.ejemplo.com
+OB_SMTP_PORT=587
+OB_SMTP_USER=usuario
+OB_SMTP_PASSWORD=clave
+OB_SMTP_FROM=Mi aplicación <no-responder@ejemplo.com>
+```
+
+```bash
+systemctl restart olimpobase
+```
+
+## 6. Configuración
+
+Todas las variables, con su valor por defecto y su explicación, están en
+[`.env.example`](.env.example). Los valores en uso se ven en **Ajustes**. Un cambio se aplica al
+reiniciar el servicio.
+
+## 7. Respaldar y restaurar
+
+Hay un respaldo diario a las 03:17; se conservan siete. Incluye base, archivos, configuración y la
+llave de `vault`, con sus huellas. **Contiene todos los secretos:** trátelo como la propia
+configuración.
+
+```bash
+olimpobase-ctl respaldar
+```
+
+```bash
+olimpobase-ctl restaurar /var/backups/olimpobase/<fecha>
+```
+
+Restaurar comprueba las huellas y prepara la base aparte antes de cambiarla. La anterior queda como
+`olimpobase_previa_<fecha>` hasta que decida borrarla. Los respaldos viven en el mismo contenedor: el
+respaldo del clúster los lleva fuera del nodo.
+
+## 8. Operación diaria
+
+| Tarea | Comando |
+| --- | --- |
+| Estado | `olimpobase-ctl estado` |
+| Registro del servicio | `journalctl -u olimpobase -n 100` |
+| Usuario y contraseña del panel, llaves | `olimpobase-ctl credenciales` |
+| Reiniciar | `systemctl restart olimpobase` |
+| ¿Responde? | `curl -s localhost:8080/ready` |
+
+## 9. Cambiar secretos
+
+| Secreto | Procedimiento | Efecto |
 | --- | --- | --- |
-| `OB_DATABASE_URL` | sí | Debe autenticar como `authenticator` |
-| `OB_JWT_SECRET` | sí | ≥ 32 bytes; rotarlo invalida todos los tokens |
-| `OB_CORS_ORIGINS` | no | Vacío = sin acceso cross-origin |
-| `OB_TRUST_PROXY_HEADERS` | no | Activar solo detrás de un proxy propio; si no, cualquiera falsea su IP |
-
-## 8. Despliegue
-
-1. `cargo build --release`.
-2. Aplicar `db/bootstrap.sql` y las migraciones.
-3. Fijar la contraseña de `authenticator` desde el gestor de secretos.
-4. Definir las variables `OB_*` en el servicio (systemd `EnvironmentFile` con permisos `600`, o
-   secretos del orquestador).
-5. Arrancar `olimpobase serve` detrás de un proxy TLS; sondas en `/health` y `/ready`.
-6. Emitir la llave `anon` (pública, va en el cliente) y la `service_role` (privada, solo backend).
-
-## 9. Rotación de secretos
-
-- **JWT:** cambiar `OB_JWT_SECRET`, reiniciar, reemitir llaves `anon`/`service_role` y forzar nuevo
-  login. No hay periodo de gracia en la fase 1.
-- **Contraseña de `authenticator`:** `alter role authenticator password '...'`, actualizar
-  `OB_DATABASE_URL`, reiniciar.
+| Contraseña del panel | Editar `OB_PANEL_PASSWORD` (16 caracteres o más) y reiniciar | Cierra todas las sesiones del panel |
+| Clave JWT | Editar `OB_JWT_SECRET` y reiniciar | Invalida las llaves y las sesiones; las variables de las funciones deben guardarse de nuevo |
+| Contraseñas de PostgreSQL | Editarlas en el archivo y volver a ejecutar `instalar.sh` | Sin corte apreciable |
 
 ## 10. Solución de problemas
 
 | Síntoma | Causa probable | Acción |
 | --- | --- | --- |
-| `could not parse .env file` | Valor con espacios sin comillas | Encerrar el valor entre comillas dobles |
-| `missing required environment variable` | Variable sin definir | Revisar `.env` o el entorno del servicio |
-| 401 `token role is not allowed` | Claim `role` distinto de los tres permitidos | Emitir el token con `olimpobase token` |
-| 403 `42501` | Falta `GRANT` o la política RLS bloquea | Revisar grants y políticas |
-| 404 en una tabla recién creada | Cache de esquema sin recargar | `POST /admin/schema/reload` |
-| 504 | Consulta más lenta que `OB_STATEMENT_TIMEOUT_MS` | Añadir índices o acotar filtros |
+| 401 o 403 al leer una tabla | Falta el permiso | Tablas › Estructura y acceso |
+| Lista vacía sin error | RLS sin política que alcance la fila | Políticas |
+| 404 en una tabla nueva | El esquema se recarga solo en un segundo | Reintentar; revisar que esté en `public` |
+| 429 | Límite por IP | `OB_RATE_LIMIT_PER_SECOND`; tras un túnel, `OB_TRUST_PROXY_HEADERS=true` |
+| 504 | Consulta lenta | Asesor › Consultas lentas; crear un índice |
+| Función con `BOOT_ERROR` | El código no arranca | Funciones › Registros |
+| No llegan cambios en vivo | La tabla no está marcada | Base de datos › Cambios en vivo |
+| No llega el correo | Falta configurarlo | Sección 5; `journalctl -u olimpobase` |
+| `migration … was modified` | Se editó una migración ya aplicada | Restaurar el archivo y crear una migración nueva |
+| `vault key file … is missing` | Falta la llave | Copiarla desde el respaldo |
 
-## 11. Convenciones de desarrollo
+## 11. Desarrollo
 
-- Ningún identificador entra al SQL sin pasar por `SchemaCache` y `quote_ident`; ningún valor se
-  concatena: siempre parámetro.
-- Cada cambio de comportamiento lleva test de integración contra Postgres real.
-- `cargo fmt`, `clippy -D warnings` y `cargo test` en verde antes de cada commit.
-- Cada error encontrado se documenta en `LECCIONES.md` con causa raíz y regla nueva.
-- Secretos jamás en código, commits, tests de producción ni documentación.
+Requisitos: Rust estable, Node 22, PostgreSQL 16 o 17 y Chrome.
+
+```bash
+eval "$(scripts/dev-db.sh start)"
+```
+
+```bash
+export OB_TEST_DENO=$(deploy/obtener-deno.sh target/deno)
+```
+
+```bash
+(cd panel && npm ci && npm test && npm run build)
+```
+
+```bash
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+```bash
+(cd compat && npm ci) && cargo build && scripts/e2e.sh
+```
+
+Para trabajar en el panel: `cargo run -- serve` con un `.env` y, aparte, `npm run dev` en `panel/`.
+
+Reglas:
+
+- Todo identificador se valida contra el esquema y se cita; todo valor es un parámetro.
+- Un cambio de comportamiento lleva una prueba contra PostgreSQL real.
+- Una migración publicada no se edita: se crea otra.
+- Un error se corrige en su causa, con prueba y entrada en `LECCIONES.md`. No se silencian avisos ni
+  se omiten pruebas.
+- Ningún secreto en código, pruebas, registros ni documentos.
+
+## 12. Publicar una versión
+
+1. Subir `version` en `Cargo.toml` y `panel/package.json`.
+2. Fusionar en `master` con las comprobaciones en verde.
+3. CI construye el paquete y publica `olimpobase-v<versión>` con `SHA256SUMS`. Una versión publicada
+   no se reemplaza.
+
+Localmente: `deploy/empaquetar.sh` deja lo mismo en `dist/`.

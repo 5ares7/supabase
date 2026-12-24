@@ -48,7 +48,7 @@ errors! {
     no_authorization => UNAUTHORIZED, "no_authorization", "This endpoint requires a valid apikey";
     bad_jwt => FORBIDDEN, "bad_jwt", "Invalid or expired JWT";
     email_provider_disabled => UNPROCESSABLE_ENTITY, "email_provider_disabled", "Email delivery is not configured";
-    phone_provider_disabled => UNPROCESSABLE_ENTITY, "phone_provider_disabled", "Phone sign in is not supported";
+    phone_provider_disabled => UNPROCESSABLE_ENTITY, "phone_provider_disabled", "Phone sign in is not enabled";
     provider_disabled => BAD_REQUEST, "provider_disabled", "Unsupported provider: provider is not enabled";
     reauthentication_needed => BAD_REQUEST, "reauthentication_needed", "Password update requires reauthentication";
     reauthentication_not_valid => UNPROCESSABLE_ENTITY, "reauthentication_not_valid", "Nonce has expired or is invalid";
@@ -58,6 +58,17 @@ errors! {
     mfa_too_many_factors => UNPROCESSABLE_ENTITY, "too_many_enrolled_mfa_factors", "Maximum number of enrolled factors reached";
     mfa_challenge_expired => UNPROCESSABLE_ENTITY, "mfa_challenge_expired", "MFA challenge has expired or does not exist";
     mfa_verification_failed => UNPROCESSABLE_ENTITY, "mfa_verification_failed", "Invalid TOTP code entered";
+    bad_oauth_state => BAD_REQUEST, "bad_oauth_state", "OAuth state is missing, expired or belongs to another browser";
+    bad_oauth_callback => BAD_REQUEST, "bad_oauth_callback", "Sign in with the provider failed";
+    bad_id_token => BAD_REQUEST, "bad_jwt", "ID token could not be verified";
+    provider_email_needs_verification => UNPROCESSABLE_ENTITY, "provider_email_needs_verification", "The provider has not verified this email address";
+    identity_already_exists => UNPROCESSABLE_ENTITY, "identity_already_exists", "Identity is already linked to a user";
+    identity_not_found => NOT_FOUND, "identity_not_found", "Identity not found";
+    single_identity_not_deletable => UNPROCESSABLE_ENTITY, "single_identity_not_deletable", "A user must keep at least one identity";
+    phone_exists => UNPROCESSABLE_ENTITY, "phone_exists", "A user with this phone number has already been registered";
+    phone_not_confirmed => BAD_REQUEST, "phone_not_confirmed", "Phone not confirmed";
+    sms_send_failed => UNPROCESSABLE_ENTITY, "sms_send_failed", "Error sending the confirmation SMS";
+    hook_failed => INTERNAL_SERVER_ERROR, "unexpected_failure", "Error running the access token hook";
     anonymous_disabled => UNPROCESSABLE_ENTITY, "anonymous_provider_disabled", "Anonymous sign-ins are disabled";
     bad_code_verifier => BAD_REQUEST, "bad_code_verifier", "Code challenge does not match the code verifier";
     flow_state_not_found => NOT_FOUND, "flow_state_not_found", "Invalid or expired authorization code";
@@ -116,11 +127,13 @@ impl From<deadpool_postgres::PoolError> for AuthError {
 
 impl From<tokio_postgres::Error> for AuthError {
     fn from(err: tokio_postgres::Error) -> Self {
-        // The only unique constraint a client can race on is the email.
-        if err.code() == Some(&SqlState::UNIQUE_VIOLATION)
-            && err.as_db_error().and_then(|e| e.constraint()) == Some("users_email_lower_key")
-        {
-            return Self::email_exists();
+        // The unique constraints that two clients can race on.
+        if err.code() == Some(&SqlState::UNIQUE_VIOLATION) {
+            match err.as_db_error().and_then(|e| e.constraint()) {
+                Some("users_email_lower_key") => return Self::email_exists(),
+                Some("users_phone_key") => return Self::phone_exists(),
+                _ => {}
+            }
         }
         ApiError::from(err).into()
     }

@@ -9,6 +9,8 @@ version.workspace = true
 [dependencies]
 aes-gcm = "0.11.1"
 argon2 = "0.6.0"
+async-graphql-parser = "7.2.1"
+async-graphql-value = "7.2.1"
 axum = { version = "0.8.9", features = ["multipart", "ws"] }
 base64 = "0.23.1"
 bcrypt = "0.19.3"
@@ -29,6 +31,7 @@ lettre = { version = "0.11.26", default-features = false, features = ["builder",
 mime_guess = "2.0.5"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 rand = "0.10.5"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
@@ -49,6 +52,7 @@ uuid = { version = "1.30.0", features = ["serde", "v4"] }
 webpki-roots = "1.0.12"
 
 [dev-dependencies]
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 http-body-util = "0.1.3"
 rcgen = "=0.14.12"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }

@@ -124,9 +124,7 @@ pub async fn confirm(state: &AppState, tx: &Transaction<'_>, token: &Consumed) -
 pub async fn apply(tx: &Transaction<'_>, user: Uuid, email: &str) -> Result<(), AuthError> {
     tx.execute(
         "update auth.users set email = $2, email_change = '', email_change_confirm_status = 0, \
-         email_confirmed_at = now(), is_anonymous = false, updated_at = now(), \
-         raw_app_meta_data = raw_app_meta_data || '{\"provider\":\"email\",\"providers\":[\"email\"]}' \
-         where id = $1",
+         email_confirmed_at = now(), is_anonymous = false, updated_at = now() where id = $1",
         &[&user, &email],
     )
     .await?;

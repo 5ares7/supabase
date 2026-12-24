@@ -119,7 +119,10 @@ fn wording(kind: Kind) -> (&'static str, &'static str, &'static str) {
             "Autorizar",
         ),
         // Sent without a link, by `send_code`.
-        Kind::Reauthentication => ("Tu código de verificación", "Confirma que eres tú.", "Verificar"),
+        // Phone kinds are never mailed.
+        Kind::Reauthentication | Kind::Sms | Kind::PhoneChange => {
+            ("Tu código de verificación", "Confirma que eres tú.", "Verificar")
+        }
     }
 }
 

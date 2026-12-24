@@ -160,3 +160,15 @@ async fn write(pool: &Pool, batch: &[Entry]) -> Result<(), crate::error::ApiErro
         .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_each_service_by_its_path() {
+        assert_eq!(service_of("/graphql/v1"), Some("graphql"));
+        assert_eq!(service_of("/rest/v1/todos"), Some("rest"));
+        assert_eq!(service_of("/health"), None);
+    }
+}

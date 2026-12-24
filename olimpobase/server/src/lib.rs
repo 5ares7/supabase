@@ -12,6 +12,7 @@ pub mod crypto;
 pub mod db;
 pub mod error;
 pub mod functions;
+pub mod graphql;
 pub mod identity;
 pub mod listen;
 pub mod logs;
@@ -65,6 +66,7 @@ pub struct Inner {
     pub realtime: realtime::Hub,
     pub logs: logs::Recorder,
     pub functions: functions::Runtime,
+    pub graphql: graphql::Cache,
     schema: RwLock<Arc<SchemaCache>>,
 }
 
@@ -93,6 +95,7 @@ impl AppState {
         Ok(Self(Arc::new(Inner {
             logs: logs::Recorder::new(admin_pool.clone(), config.trust_proxy_headers),
             functions: functions::Runtime::default(),
+            graphql: graphql::Cache::default(),
             realtime: realtime::Hub::new(&config.realtime),
             config,
             pool,
@@ -173,6 +176,7 @@ pub fn router(state: AppState) -> Router {
         .merge(rest::router(&state))
         .merge(identity::router(&state))
         .merge(pgapi::router(&state))
+        .merge(graphql::router(&state))
         .layer(body_limit())
         .layer(timeout);
     // Storage streams large bodies and realtime holds connections open, so

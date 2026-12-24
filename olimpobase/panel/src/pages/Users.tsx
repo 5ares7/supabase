@@ -72,6 +72,7 @@ export function UsersPage() {
 
 function CreateUser({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
   const [invite, setInvite] = useState(false)
   const [confirm, setConfirm] = useState(true)
@@ -79,16 +80,17 @@ function CreateUser({ onClose, onDone }: { onClose: () => void; onDone: () => vo
   return (
     <Dialog title="Agregar usuario" onClose={onClose} submit={{ label: invite ? 'Enviar invitación' : 'Agregar usuario', action: async () => {
       if (invite) await service('auth/v1/invite', json('POST', { email }))
-      else await service('auth/v1/admin/users', json('POST', { email, password, email_confirm: confirm }))
+      else await service('auth/v1/admin/users', json('POST', { ...(email && { email }), ...(phone && { phone }), password, email_confirm: confirm, phone_confirm: confirm }))
       toast(invite ? 'Invitación enviada' : 'Usuario agregado')
       onDone()
     } }}>
-      <Input label="Correo" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />
+      <Input label="Correo" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required={invite || !phone} autoFocus />
       <Check label="Invitar por correo" hint="La persona elige su contraseña desde el enlace." checked={invite} onChange={(e) => setInvite(e.target.checked)} />
       {!invite && (
         <>
+          <Input label="Teléfono" type="tel" placeholder="+504 9999-9999" value={phone} onChange={(e) => setPhone(e.target.value)} hint="Con código de país. Puede sustituir al correo." />
           <Input label="Contraseña" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-          <Check label="Dar el correo por confirmado" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
+          <Check label="Dar los datos por confirmados" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
         </>
       )}
     </Dialog>
@@ -111,7 +113,7 @@ function UserDialog({ user, onClose, onChange }: { user: User; onClose: () => vo
   if (deleting) {
     return (
       <Confirm title="Borrar usuario" label="Borrar usuario" onClose={onClose} action={async () => { await service(path, json('DELETE', {})); onChange() }}>
-        <p>{user.email ?? user.id} perderá el acceso. Las filas de sus tablas que lo mencionen siguen la regla de su clave foránea.</p>
+        <p>{user.email ?? user.phone ?? user.id} perderá el acceso. Las filas de sus tablas que lo mencionen siguen la regla de su clave foránea.</p>
       </Confirm>
     )
   }
