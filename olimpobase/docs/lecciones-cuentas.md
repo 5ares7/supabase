@@ -110,3 +110,20 @@ Errores reales encontrados durante el desarrollo de `/auth/v1` y `/storage/v1`.
   `CARGO_PROFILE_DEV_DEBUG=0`; repetir la verificación completa.
 - Regla: con varios árboles de trabajo, compilar sin símbolos de depuración y revisar `df` antes de
   una tanda larga.
+
+## C-016 Un registro anónimo podía cambiar la contraseña de una cuenta existente
+
+- Síntoma: encontrado en revisión. Con una cuenta creada por un administrador con correo confirmado y
+  teléfono sin confirmar, registrarse con ese teléfono sustituía su contraseña, y con ella se entraba
+  por el correo. Lo mismo al revés.
+- Causa raíz: «sin confirmar» se evaluaba solo para el dato usado en el registro, no para la cuenta.
+- Corrección: `User::established`; un registro nunca toca una cuenta con otro dato probado o con ambos
+  datos. Prueba `sign_up_never_replaces_the_password_of_an_existing_account`.
+- Regla: antes de aceptar una credencial nueva se evalúa la cuenta entera, no el dato que llega.
+
+## C-017 El borrado suave conservaba el teléfono
+
+- Síntoma: encontrado en revisión: `should_soft_delete` borraba el correo pero no el número.
+- Causa raíz: la lista de datos personales se escribió antes de que existiera el teléfono.
+- Corrección: `phone` y `phone_change` también se borran.
+- Regla: al añadir un dato personal se revisa el borrado.

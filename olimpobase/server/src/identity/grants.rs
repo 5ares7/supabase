@@ -59,24 +59,31 @@ async fn with_password(
     headers: &HeaderMap,
     input: Grant,
 ) -> Result<Json<Value>, AuthError> {
-    if input.phone.is_some_and(|p| !p.is_empty()) {
+    let number = input.phone.filter(|p| !p.is_empty());
+    if number.is_some() && service.sms.is_none() {
         return Err(AuthError::phone_provider_disabled());
     }
-    let (Some(email), Some(password)) = (input.email, input.password) else {
-        return Err(AuthError::validation("email and password are required"));
+    let (Some(login), Some(password)) = (number.clone().or(input.email), input.password) else {
+        return Err(AuthError::validation("email or phone, and password are required"));
     };
     if password.len() > validate::MAX_PASSWORD_BYTES {
         return Err(AuthError::invalid_credentials());
     }
-    let user = match validate::email(&email) {
-        Ok(email) => {
-            let mut client = state.pool.get().await?;
-            let tx = begin(state, &mut client).await?;
-            let user = users::by_email(&tx, &email).await?;
-            tx.commit().await?;
-            user
-        }
-        Err(_) => None,
+    let user = {
+        let mut client = state.pool.get().await?;
+        let tx = begin(state, &mut client).await?;
+        let user = match &number {
+            Some(_) => match validate::phone(&login) {
+                Ok(phone) => users::by_phone(&tx, &phone).await?,
+                Err(_) => None,
+            },
+            None => match validate::email(&login) {
+                Ok(email) => users::by_email(&tx, &email).await?,
+                Err(_) => None,
+            },
+        };
+        tx.commit().await?;
+        user
     };
     // Verified with no connection held, and with a dummy hash for unknown users.
     let valid = service.hasher.verify(&password, user.as_ref().and_then(|u| u.password_hash.clone())).await?;
@@ -87,7 +94,10 @@ async fn with_password(
     if user.banned {
         return Err(AuthError::user_banned());
     }
-    if !user.confirmed {
+    if number.is_some() && !user.phone_confirmed {
+        return Err(AuthError::phone_not_confirmed());
+    }
+    if number.is_none() && !user.confirmed {
         return Err(AuthError::email_not_confirmed());
     }
     // Upgrade an imported hash now, the only time the password is known.

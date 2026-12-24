@@ -78,6 +78,12 @@ pub struct AuthConfig {
     /// Requests per minute and IP accepted by credential endpoints.
     pub rate_limit_per_minute: u32,
     pub smtp: Option<SmtpConfig>,
+    /// Text messages are handed to this webhook; phone sign in needs it.
+    pub sms_hook: Option<SmsHook>,
+    /// Accept phone numbers without a code.
+    pub sms_autoconfirm: bool,
+    /// Postgres function, `schema.function`, that rewrites access token claims.
+    pub access_token_hook: Option<String>,
     pub oauth: Vec<OAuthProvider>,
     /// Extra authority trusted for provider endpoints (PEM).
     pub oauth_ca_file: Option<PathBuf>,
@@ -160,6 +166,32 @@ fn parsed<T: std::str::FromStr>(name: &'static str, default: T) -> Result<T, Con
 
 fn list(name: &str) -> Vec<String> {
     var(name).map(|v| v.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect()).unwrap_or_default()
+}
+
+/// Where and how to ask for a text message to be sent.
+#[derive(Clone)]
+pub struct SmsHook {
+    pub url: String,
+    /// Standard Webhooks signing secret, `v1,whsec_<base64>`.
+    pub secret: String,
+}
+
+/// The secret never reaches a log.
+impl std::fmt::Debug for SmsHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmsHook").field("url", &self.url).finish_non_exhaustive()
+    }
+}
+
+/// A `schema.function` name safe to place in a statement, quoted.
+pub fn qualified_name(name: String) -> Option<String> {
+    let plain = |part: &str| {
+        part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && part.len() <= 63
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let (schema, function) = name.split_once('.')?;
+    (plain(schema) && plain(function)).then(|| format!("\"{schema}\".\"{function}\""))
 }
 
 const GOOGLE_ISSUER: &str = "https://accounts.google.com";
@@ -279,6 +311,9 @@ impl Config {
                 anonymous_users: false,
                 rate_limit_per_minute: 30,
                 smtp: None,
+                sms_hook: None,
+                sms_autoconfirm: false,
+                access_token_hook: None,
                 oauth: vec![],
                 oauth_ca_file: None,
             },
@@ -337,6 +372,14 @@ impl Config {
                 rate_limit_per_minute: parsed("OB_AUTH_RATE_LIMIT_PER_MINUTE", 30)?,
                 oauth: oauth_providers()?,
                 oauth_ca_file: var("OB_OAUTH_CA_FILE").map(PathBuf::from),
+                sms_hook: match var("OB_SMS_HOOK_URL") {
+                    None => None,
+                    Some(url) => Some(SmsHook { url, secret: required("OB_SMS_HOOK_SECRET")? }),
+                },
+                sms_autoconfirm: parsed("OB_SMS_AUTOCONFIRM", false)?,
+                access_token_hook: var("OB_ACCESS_TOKEN_HOOK")
+                    .map(|name| qualified_name(name).ok_or(ConfigError::Invalid("OB_ACCESS_TOKEN_HOOK")))
+                    .transpose()?,
                 smtp: match var("OB_SMTP_HOST") {
                     None => None,
                     Some(host) => Some(SmtpConfig {

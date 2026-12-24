@@ -17,7 +17,7 @@ use super::{
     email_flows::{RedirectQuery, action_link, deliver},
     error::AuthError,
     links::{self, Issued, Kind},
-    password, redirect, require_admin, session, users, validate,
+    password, phone, redirect, require_admin, session, users, validate,
 };
 use crate::{AppState, auth::ROLE_AUTHENTICATED};
 
@@ -29,6 +29,7 @@ pub struct Attributes {
     /// A bcrypt or Argon2 hash from the system the account comes from.
     password_hash: Option<String>,
     email_confirm: Option<bool>,
+    phone_confirm: Option<bool>,
     user_metadata: Option<Value>,
     app_metadata: Option<Value>,
     ban_duration: Option<String>,
@@ -38,6 +39,8 @@ pub struct Attributes {
 /// Attributes after validation and password hashing.
 struct Changes {
     email: Option<String>,
+    phone: Option<String>,
+    confirm_phone: bool,
     hash: Option<String>,
     confirm: bool,
     data: Map<String, Value>,
@@ -47,9 +50,6 @@ struct Changes {
 }
 
 async fn prepare(state: &AppState, service: &Svc, input: Attributes) -> Result<Changes, AuthError> {
-    if input.phone.is_some_and(|p| !p.is_empty()) {
-        return Err(AuthError::phone_provider_disabled());
-    }
     let plain = input.password.filter(|p| !p.is_empty());
     let hash = match (plain, input.password_hash.filter(|h| !h.is_empty())) {
         (Some(_), Some(_)) => return Err(AuthError::validation("Only one of password and password_hash")),
@@ -64,7 +64,9 @@ async fn prepare(state: &AppState, service: &Svc, input: Attributes) -> Result<C
         (None, None) => None,
     };
     Ok(Changes {
-        email: input.email.map(|e| validate::email(&e)).transpose()?,
+        email: input.email.filter(|e| !e.is_empty()).map(|e| validate::email(&e)).transpose()?,
+        phone: input.phone.filter(|p| !p.is_empty()).map(|p| validate::phone(&p)).transpose()?,
+        confirm_phone: input.phone_confirm.unwrap_or(false),
         hash,
         confirm: input.email_confirm.unwrap_or(false),
         data: validate::metadata(input.user_metadata)?,
@@ -72,6 +74,37 @@ async fn prepare(state: &AppState, service: &Svc, input: Attributes) -> Result<C
         ban: input.ban_duration.map(|d| validate::ban_duration(&d)).transpose()?,
         role: input.role.filter(|r| !r.is_empty()).map(|r| validate::user_role(&r)).transpose()?,
     })
+}
+
+/// Give the account a number, or confirm the one it has.
+async fn set_phone(tx: &Transaction<'_>, user: Uuid, number: Option<&str>, confirm: bool) -> Result<(), AuthError> {
+    if let Some(number) = number {
+        if users::by_phone(tx, number).await?.is_some_and(|other| other.id != user) {
+            return Err(AuthError::phone_exists());
+        }
+        tx.execute(
+            "update auth.users set phone_confirmed_at = case when phone = $2 then phone_confirmed_at end, \
+             phone = $2, phone_change = '', is_anonymous = false, updated_at = now() where id = $1",
+            &[&user, &number],
+        )
+        .await?;
+        phone::set_identity(tx, user, number).await?;
+        // Codes for the previous number prove nothing about this one.
+        tx.execute(
+            "delete from auth.one_time_tokens where user_id = $1 and token_type in ('sms', 'phone_change')",
+            &[&user],
+        )
+        .await?;
+    }
+    if confirm {
+        tx.execute(
+            "update auth.users set phone_confirmed_at = coalesce(phone_confirmed_at, now()) \
+             where id = $1 and phone is not null",
+            &[&user],
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 async fn set_ban(tx: &Transaction<'_>, user: Uuid, ban: Option<i64>) -> Result<(), AuthError> {
@@ -92,21 +125,26 @@ pub async fn create_user(
 ) -> Result<Json<Value>, AuthError> {
     require_admin(&state, &headers)?;
     let changes = prepare(&state, &service, body(&bytes)?).await?;
-    let email = changes.email.ok_or_else(|| AuthError::validation("An email is required"))?;
+    if changes.email.is_none() && changes.phone.is_none() {
+        return Err(AuthError::validation("An email or a phone is required"));
+    }
     let mut client = state.pool.get().await?;
     let tx = begin(&state, &mut client).await?;
-    if users::by_email(&tx, &email).await?.is_some() {
+    if let Some(email) = &changes.email
+        && users::by_email(&tx, email).await?.is_some()
+    {
         return Err(AuthError::email_exists());
     }
     let new = users::NewUser {
-        email: Some(&email),
+        email: changes.email.as_deref(),
         password_hash: changes.hash.as_deref(),
-        confirmed: changes.confirm,
+        confirmed: changes.confirm && changes.email.is_some(),
         user_metadata: &changes.data,
         app_metadata: changes.app,
         role: changes.role.unwrap_or(ROLE_AUTHENTICATED),
     };
     let id = users::create(&tx, new).await?;
+    set_phone(&tx, id, changes.phone.as_deref(), changes.confirm_phone).await?;
     if let Some(ban) = changes.ban {
         set_ban(&tx, id, ban).await?;
     }
@@ -165,6 +203,7 @@ pub async fn update_user(
         )
         .await?;
     }
+    set_phone(&tx, id, changes.phone.as_deref(), changes.confirm_phone).await?;
     if let Some(role) = changes.role {
         tx.execute("update auth.users set role = $2, updated_at = now() where id = $1", &[&id, &role]).await?;
     }
@@ -205,6 +244,7 @@ pub async fn delete_user(
         // Keeps the row for foreign keys while erasing what identifies the person.
         tx.execute(
             "update auth.users set deleted_at = now(), email = null, encrypted_password = null, email_change = '', \
+             phone = null, phone_change = '', \
              raw_user_meta_data = '{}', updated_at = now() where id = $1",
             &[&id],
         )

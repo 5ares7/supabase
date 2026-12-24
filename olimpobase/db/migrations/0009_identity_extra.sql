@@ -69,3 +69,5 @@ alter table auth.flow_state add column provider_tokens bytea;
 
 alter table auth.oauth_state owner to supabase_auth_admin;
 alter table auth.oauth_state enable row level security;
+
+create unique index users_phone_key on auth.users (phone) where deleted_at is null and phone is not null;

@@ -22,6 +22,10 @@ pub enum Kind {
     EmailChangeCurrent,
     /// Code that lets a signed in user change the password.
     Reauthentication,
+    /// Code for signing in with a phone number.
+    Sms,
+    /// Code that proves a new phone number.
+    PhoneChange,
 }
 
 impl Kind {
@@ -34,6 +38,8 @@ impl Kind {
             Self::EmailChange => "email_change",
             Self::EmailChangeCurrent => "email_change_current",
             Self::Reauthentication => "reauthentication",
+            Self::Sms => "sms",
+            Self::PhoneChange => "phone_change",
         }
     }
 
@@ -46,6 +52,8 @@ impl Kind {
             Self::Invite => "invite",
             Self::EmailChange | Self::EmailChangeCurrent => "email_change",
             Self::Reauthentication => "reauthentication",
+            Self::Sms => "sms",
+            Self::PhoneChange => "phone_change",
         }
     }
 
@@ -159,10 +167,11 @@ pub async fn issue(
     )
     .await?;
     let sent_column = match kind {
-        Kind::Confirmation | Kind::Invite | Kind::Magiclink => "confirmation_sent_at",
+        Kind::Confirmation | Kind::Invite | Kind::Magiclink | Kind::Sms => "confirmation_sent_at",
         Kind::Recovery => "recovery_sent_at",
         Kind::EmailChange | Kind::EmailChangeCurrent => "email_change_sent_at",
         Kind::Reauthentication => "reauthentication_sent_at",
+        Kind::PhoneChange => "phone_change_sent_at",
     };
     tx.execute(&format!("update auth.users set {sent_column} = now() where id = $1"), &[&user]).await?;
     Ok(Issued { kind, token, code })
@@ -334,6 +343,6 @@ mod tests {
     fn verification_types_map_to_stored_kinds() {
         assert!(Kind::accepted("email").unwrap().contains(&Kind::Confirmation));
         assert_eq!(Kind::accepted("recovery").unwrap(), [Kind::Recovery]);
-        assert!(Kind::accepted("sms").is_err());
+        assert!(Kind::accepted("sms").is_err(), "phone codes are looked up by phone, not email");
     }
 }

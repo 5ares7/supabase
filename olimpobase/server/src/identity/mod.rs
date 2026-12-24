@@ -14,9 +14,11 @@ mod mail;
 mod mfa;
 mod oauth;
 mod password;
+mod phone;
 mod redirect;
 mod session;
 mod signup;
+mod sms;
 mod totp;
 mod users;
 mod validate;
@@ -50,6 +52,7 @@ struct Service {
     mailer: Option<Mailer>,
     credentials: IpRateLimiter,
     oauth: Option<oauth::Providers>,
+    sms: Option<sms::Sms>,
 }
 
 type Svc = Extension<Arc<Service>>;
@@ -63,6 +66,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         mailer: config.auth.smtp.as_ref().and_then(Mailer::new),
         credentials,
         oauth: oauth::Providers::new(state),
+        sms: config.auth.sms_hook.as_ref().and_then(sms::Sms::new),
     });
 
     // Endpoints that test or mint credentials get the stricter limiter.
@@ -146,8 +150,9 @@ fn body<T: DeserializeOwned>(bytes: &Bytes) -> Result<T, AuthError> {
 
 async fn settings(State(state): State<AppState>, service: Svc) -> Json<Value> {
     let auth = &state.config.auth;
+    let phone = service.sms.is_some();
     let mut external = json!({
-        "email": true, "phone": false, "anonymous_users": auth.anonymous_users,
+        "email": true, "phone": phone, "anonymous_users": auth.anonymous_users,
         "apple": false, "azure": false, "github": false, "google": false,
     });
     for name in service.oauth.iter().flat_map(oauth::Providers::names) {
@@ -157,8 +162,8 @@ async fn settings(State(state): State<AppState>, service: Svc) -> Json<Value> {
         "external": external,
         "disable_signup": auth.disable_signup,
         "mailer_autoconfirm": auth.autoconfirm,
-        "phone_autoconfirm": false,
-        "sms_provider": "",
+        "phone_autoconfirm": auth.sms_autoconfirm,
+        "sms_provider": if phone { "hook" } else { "" },
         "saml_enabled": false,
     }))
 }
