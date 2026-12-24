@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 
 use super::{ForeignKey, Relation, SchemaCache};
-use crate::error::ApiError;
+use crate::{error::ApiError, sql::qualified};
 
 /// Pairs of `(left column, right column)` that must be equal.
 pub type Pairs = Vec<(String, String)>;
@@ -26,6 +26,9 @@ pub enum Join {
         /// `(junction column, target column)`.
         target: Pairs,
     },
+    /// The target rows are what `function` returns for the origin row, which
+    /// it takes as a `row_type`. Both are quoted names.
+    Computed { function: String, row_type: String },
 }
 
 #[derive(Clone, Debug)]
@@ -76,10 +79,18 @@ fn one_to_many(fk: &ForeignKey, target: &Arc<Relation>) -> Relationship {
 impl SchemaCache {
     /// Resolve `target!hint` as embedded from `origin`.
     pub fn relationship(&self, origin: &Relation, target: &str, hint: Option<&str>) -> Result<Relationship, ApiError> {
-        let mut found = match self.find(&origin.schema, target) {
-            Some(relation) => self.candidates(origin, relation, hint),
-            // Embedding through the foreign key itself: `author_id(name)`.
-            None => self.by_foreign_key(origin, target),
+        // The row shape of a function result has no relationships of its own.
+        let mut found = if !self.is_stored(origin) {
+            Vec::new()
+        } else if let Some(computed) = self.computed(origin, target, hint) {
+            // Declared by the database author, so it overrides foreign keys.
+            vec![computed]
+        } else {
+            match self.find(&origin.schema, target) {
+                Some(relation) => self.candidates(origin, relation, hint),
+                // Embedding through the foreign key itself: `author_id(name)`.
+                None => self.by_foreign_key(origin, target),
+            }
         };
         match found.len() {
             1 => Ok(found.swap_remove(0)),
@@ -106,11 +117,28 @@ impl SchemaCache {
         }
     }
 
+    fn computed(&self, origin: &Relation, name: &str, hint: Option<&str>) -> Option<Relationship> {
+        let key = (origin.schema.clone(), origin.name.clone());
+        let function = self.computed_relationships.get(&key)?.iter().find(|c| c.name == name && hint.is_none())?;
+        let target = self.find(&function.target.0, &function.target.1)?;
+        Some(Relationship {
+            target: Arc::clone(target),
+            to_one: function.to_one,
+            join: Join::Computed {
+                function: qualified(&function.schema, &function.name),
+                row_type: qualified(&origin.schema, &origin.name),
+            },
+            label: function.name.clone(),
+        })
+    }
+
     fn by_foreign_key(&self, origin: &Relation, name: &str) -> Vec<Relationship> {
         self.foreign_keys
             .iter()
             .filter(|fk| is_on(fk, origin) && hinted(fk, name))
             .filter_map(|fk| Some(many_to_one(fk, self.find(&fk.ref_schema, &fk.ref_table)?)))
+            // A view over the referenced table would make the name ambiguous.
+            .filter(|found| found.target.is_table)
             .collect()
     }
 

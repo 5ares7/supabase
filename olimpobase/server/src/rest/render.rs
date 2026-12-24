@@ -47,6 +47,10 @@ pub fn column<'a>(relation: &'a Relation, name: &str) -> Result<&'a Column, ApiE
     relation.column(name).ok_or_else(|| unknown_column(relation, name))
 }
 
+fn not_embedded(name: &str) -> ApiError {
+    ApiError::api(StatusCode::BAD_REQUEST, "PGRST108", format!("'{name}' is not an embedded resource in this request"))
+}
+
 fn equalities(left: &str, right: &str, pairs: &[(String, String)]) -> String {
     pairs
         .iter()
@@ -87,15 +91,7 @@ impl<'a> Renderer<'a> {
                     Item::Embed(e) if e.name() == name => Some(e),
                     _ => None,
                 });
-                items = &embed
-                    .ok_or_else(|| {
-                        ApiError::api(
-                            StatusCode::BAD_REQUEST,
-                            "PGRST108",
-                            format!("'{name}' is not an embedded resource in this request"),
-                        )
-                    })?
-                    .items;
+                items = &embed.ok_or_else(|| not_embedded(name))?.items;
             }
         }
         Ok(())
@@ -157,22 +153,15 @@ impl<'a> Renderer<'a> {
         let child = self.alias();
         let target = &relationship.target;
         let inner = self.projection(target, &child, &embed.items, &child_path)?;
-        let filters = self.filters(
-            target,
-            &child,
-            &relationship_clause(&relationship, parent_alias, &child),
-            &embed.items,
-            &child_path,
-            &level,
-        )?;
-        let order = self.order(target, &child, &level.order)?;
+        let (from, join) = related_rows(&relationship, parent_alias, &child);
+        let filters = self.filters(target, &child, &join, &embed.items, &child_path, &level)?;
+        let order = self.order(target, &child, &embed.items, &child_path, &level.order)?;
         let limit = level.limit.map_or(self.max_rows, |l| l.min(self.max_rows));
         let limit = if relationship.to_one { limit.min(1) } else { limit };
         let offset = level.offset.unwrap_or(0);
         let select = format!(
-            "select {} from {} as {child}{}{filters}{order} limit {limit} offset {offset}",
+            "select {} from {from}{}{filters}{order} limit {limit} offset {offset}",
             inner.columns(),
-            qualified(&target.schema, &target.name),
             inner.joins,
         );
         let wrapper = self.alias();
@@ -238,10 +227,9 @@ impl<'a> Renderer<'a> {
         let child_path: Vec<String> = path.iter().cloned().chain([embed.name().to_owned()]).collect();
         let level = self.query.levels.get(&child_path).cloned().unwrap_or_default();
         let child = self.alias();
-        let target = &relationship.target;
-        let join = relationship_clause(&relationship, parent_alias, &child);
-        let filters = self.filters(target, &child, &join, &embed.items, &child_path, &level)?;
-        Ok(format!("exists (select 1 from {} as {child}{filters})", qualified(&target.schema, &target.name)))
+        let (from, join) = related_rows(&relationship, parent_alias, &child);
+        let filters = self.filters(&relationship.target, &child, &join, &embed.items, &child_path, &level)?;
+        Ok(format!("exists (select 1 from {from}{filters})"))
     }
 
     fn condition(
@@ -284,11 +272,22 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// Render a column or JSON path, returning the SQL and its type.
+    /// Render a column, computed field or JSON path, returning the SQL and
+    /// its type.
     fn field(&mut self, relation: &Relation, alias: &str, field: &Field) -> Result<(String, String), ApiError> {
-        let column = column(relation, &field.column)?;
-        let mut sql = format!("{alias}.{}", quote_ident(&column.name));
-        let mut sql_type = column.sql_type.clone();
+        let (mut sql, mut sql_type) = match relation.column(&field.column) {
+            Some(column) => (format!("{alias}.{}", quote_ident(&column.name)), column.sql_type.clone()),
+            None => {
+                let computed = self
+                    .schema
+                    .computed_field(relation, &field.column)
+                    .ok_or_else(|| unknown_column(relation, &field.column))?;
+                // The cast gives the row of a common table expression its type.
+                let row = qualified(&relation.schema, &relation.name);
+                let call = format!("{}({alias}::{row})", qualified(&computed.schema, &computed.name));
+                (call, computed.sql_type.clone())
+            }
+        };
         for step in &field.path {
             let operator = if step.text { "->>" } else { "->" };
             let is_index = step.key.parse::<i32>().is_ok();
@@ -377,10 +376,21 @@ impl<'a> Renderer<'a> {
         Ok(format!("{left} {operator} {keyword}({}::{operand_type}[])", self.binds.array(values)))
     }
 
-    pub fn order(&mut self, relation: &Relation, alias: &str, terms: &[OrderTerm]) -> Result<String, ApiError> {
+    /// `ORDER BY` of one level, whose select list is `items`.
+    pub fn order(
+        &mut self,
+        relation: &Relation,
+        alias: &str,
+        items: &[Item],
+        path: &[String],
+        terms: &[OrderTerm],
+    ) -> Result<String, ApiError> {
         let mut parts = Vec::with_capacity(terms.len());
         for term in terms {
-            let (mut sql, _) = self.field(relation, alias, &term.field)?;
+            let mut sql = match &term.relation {
+                None => self.field(relation, alias, &term.field)?.0,
+                Some(name) => self.related_value(relation, alias, items, path, name, &term.field)?,
+            };
             if let Some(descending) = term.descending {
                 sql.push_str(if descending { " desc" } else { " asc" });
             }
@@ -392,12 +402,54 @@ impl<'a> Renderer<'a> {
         Ok(if parts.is_empty() { String::new() } else { format!(" order by {}", parts.join(", ")) })
     }
 
+    /// The value of `field` on the row that the to-one embed `name` shows for
+    /// this row, filters included, so the order matches what is returned.
+    fn related_value(
+        &mut self,
+        parent: &Relation,
+        parent_alias: &str,
+        items: &[Item],
+        path: &[String],
+        name: &str,
+        field: &Field,
+    ) -> Result<String, ApiError> {
+        let embed = items
+            .iter()
+            .find_map(|i| match i {
+                Item::Embed(e) if e.name() == name => Some(e),
+                _ => None,
+            })
+            .ok_or_else(|| not_embedded(name))?;
+        let relationship = self.schema.relationship(parent, &embed.target, embed.hint.as_deref())?;
+        if !relationship.to_one {
+            return Err(ApiError::Api {
+                status: StatusCode::BAD_REQUEST,
+                code: "PGRST118",
+                message: format!("A related order on '{name}' is not possible"),
+                details: Some(format!(
+                    "'{}' and '{name}' do not form a many-to-one or one-to-one relationship",
+                    parent.name
+                )),
+                hint: None,
+            });
+        }
+        let child_path: Vec<String> = path.iter().cloned().chain([name.to_owned()]).collect();
+        let level = self.query.levels.get(&child_path).cloned().unwrap_or_default();
+        let child = self.alias();
+        let target = &relationship.target;
+        let (value, _) = self.field(target, &child, field)?;
+        let (from, join) = related_rows(&relationship, parent_alias, &child);
+        let filters = self.filters(target, &child, &join, &embed.items, &child_path, &level)?;
+        Ok(format!("(select {value} from {from}{filters} limit 1)"))
+    }
+
     /// Columns a `returning` clause must expose so that `items`, `order` and
     /// the embeds can be evaluated over it. Returning only these keeps writes
     /// within the caller's column privileges.
     pub fn returning(&self, relation: &Relation, alias: &str) -> Result<String, ApiError> {
+        let all = || Ok(format!("{alias}.*"));
         if self.query.select.contains(&Item::Star) {
-            return Ok(format!("{alias}.*"));
+            return all();
         }
         let mut names: Vec<&str> = Vec::new();
         let relationships = self.query.select.iter().filter_map(|i| match i {
@@ -409,17 +461,24 @@ impl<'a> Renderer<'a> {
             match relationship?.join {
                 Join::Direct(pairs) => joined.extend(pairs.into_iter().map(|p| p.0)),
                 Join::Through { origin, .. } => joined.extend(origin.into_iter().map(|p| p.0)),
+                // Its function takes the whole row.
+                Join::Computed { .. } => return all(),
             }
         }
-        for item in &self.query.select {
-            if let Item::Column { field, .. } = item {
-                names.push(&column(relation, &field.column)?.name);
+        let selected = self.query.select.iter().filter_map(|i| match i {
+            Item::Column { field, .. } => Some(field),
+            _ => None,
+        });
+        let order = self.query.root().order;
+        let ordered = order.iter().filter(|t| t.relation.is_none()).map(|t| &t.field);
+        for field in selected.chain(ordered) {
+            if relation.column(&field.column).is_none() && self.schema.computed_field(relation, &field.column).is_some()
+            {
+                return all();
             }
+            names.push(&column(relation, &field.column)?.name);
         }
         names.extend(joined.iter().map(String::as_str));
-        for term in self.query.root().order {
-            names.push(&column(relation, &term.field.column)?.name);
-        }
         names.sort_unstable();
         names.dedup();
         if names.is_empty() {
@@ -429,18 +488,24 @@ impl<'a> Renderer<'a> {
     }
 }
 
-/// Condition that ties the rows of an embed to its parent row.
-fn relationship_clause(relationship: &Relationship, parent: &str, child: &str) -> Vec<String> {
+/// The `from` item that yields the rows related to the `parent` row as
+/// `child`, and the conditions that tie them to it.
+fn related_rows(relationship: &Relationship, parent: &str, child: &str) -> (String, Vec<String>) {
+    let target = &relationship.target;
+    let from = format!("{} as {child}", qualified(&target.schema, &target.name));
     match &relationship.join {
-        Join::Direct(pairs) => vec![equalities(parent, child, pairs)],
+        Join::Direct(pairs) => (from, vec![equalities(parent, child, pairs)]),
         Join::Through { junction, origin, target } => {
             let through = format!("{child}_j");
             let from_parent = equalities(parent, &through, origin);
             let to_child = equalities(&through, child, target);
-            vec![format!(
+            let exists = format!(
                 "exists (select 1 from {} as {through} where {from_parent} and {to_child})",
                 qualified(&junction.schema, &junction.name)
-            )]
+            );
+            (from, vec![exists])
         }
+        // The function does the matching.
+        Join::Computed { function, row_type } => (format!("{function}({parent}::{row_type}) as {child}"), Vec::new()),
     }
 }

@@ -152,7 +152,7 @@ async fn execute(
     with.push(format!("_w as ({union})"));
     let projection = renderer.projection(relation, "_t0", &target.query.select, &[])?;
     let mut level = target.query.root();
-    let order = renderer.order(relation, "_t0", &level.order)?;
+    let order = renderer.order(relation, "_t0", &target.query.select, &[], &level.order)?;
     level.conditions.clear();
     let inner = renderer.filters(relation, "_t0", &[], &target.query.select, &[], &level)?;
     with.push(format!("_page as (select {} from _w as _t0{}{inner}{order})", projection.columns(), projection.joins));

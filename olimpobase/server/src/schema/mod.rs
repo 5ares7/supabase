@@ -6,8 +6,12 @@
 
 mod load;
 pub mod relationship;
+mod view;
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use axum::http::StatusCode;
 
@@ -20,6 +24,8 @@ pub struct Column {
     pub sql_type: String,
     pub not_null: bool,
     pub has_default: bool,
+    /// The database writes it: a generated or `generated always` identity column.
+    pub generated: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +88,26 @@ pub struct Function {
     pub volatile: bool,
 }
 
+/// A function that takes a row of one exposed relation and returns rows of
+/// another, declaring a relationship no foreign key can express.
+#[derive(Clone, Debug)]
+pub struct ComputedRelationship {
+    /// Also the name under which the relationship is embedded.
+    pub name: String,
+    pub schema: String,
+    pub target: (String, String),
+    /// The function returns one row at most (`rows 1` or not `setof`).
+    pub to_one: bool,
+}
+
+/// A function of a row that behaves as a column of its relation.
+#[derive(Clone, Debug)]
+pub struct ComputedField {
+    pub name: String,
+    pub schema: String,
+    pub sql_type: String,
+}
+
 #[derive(Debug, Default)]
 pub struct SchemaCache {
     /// Exposed schemas; the first one is the default.
@@ -89,6 +115,11 @@ pub struct SchemaCache {
     pub relations: HashMap<(String, String), Arc<Relation>>,
     pub foreign_keys: Vec<ForeignKey>,
     pub functions: HashMap<(String, String), Vec<Function>>,
+    /// Keyed by the relation whose row the function takes.
+    pub computed_relationships: HashMap<(String, String), Vec<ComputedRelationship>>,
+    pub computed_fields: HashMap<(String, String), Vec<ComputedField>>,
+    /// Names accepted by `Prefer: timezone`.
+    pub timezones: HashSet<String>,
 }
 
 /// Split the configured, comma separated, list of exposed schemas.
@@ -114,6 +145,19 @@ impl SchemaCache {
 
     pub fn find(&self, schema: &str, name: &str) -> Option<&Arc<Relation>> {
         self.relations.get(&(schema.to_owned(), name.to_owned()))
+    }
+
+    /// Whether `relation` is a table or view of the database, as opposed to
+    /// the row shape made up for the result of a function. Only those have a
+    /// row type and relationships, whatever a synthetic one is named.
+    pub fn is_stored(&self, relation: &Relation) -> bool {
+        self.find(&relation.schema, &relation.name).is_some_and(|found| std::ptr::eq(found.as_ref(), relation))
+    }
+
+    pub fn computed_field(&self, relation: &Relation, name: &str) -> Option<&ComputedField> {
+        let key = (relation.schema.clone(), relation.name.clone());
+        let fields = self.computed_fields.get(&key).filter(|_| self.is_stored(relation))?;
+        fields.iter().find(|f| f.name == name)
     }
 
     pub fn relation(&self, schema: &str, name: &str) -> Result<&Arc<Relation>, ApiError> {

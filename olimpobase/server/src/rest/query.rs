@@ -15,6 +15,8 @@ const MAX_ORDER_TERMS: usize = 32;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrderTerm {
+    /// `relation(column)`: order by a column of an embedded to-one resource.
+    pub relation: Option<String>,
     pub field: Field,
     pub descending: Option<bool>,
     pub nulls_first: Option<bool>,
@@ -125,10 +127,10 @@ fn parse_order(value: &str) -> Result<Vec<OrderTerm>, ApiError> {
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(|term| {
-            let mut parts = term.split('.');
-            let field = Field::parse(parts.next().unwrap_or_default())?;
-            let mut order = OrderTerm { field, descending: None, nulls_first: None };
-            for modifier in parts {
+            let (relation, column, modifiers) = split_order_term(term)?;
+            let field = Field::parse(column)?;
+            let mut order = OrderTerm { relation, field, descending: None, nulls_first: None };
+            for modifier in modifiers.split('.').skip(1) {
                 match modifier {
                     "asc" => order.descending = Some(false),
                     "desc" => order.descending = Some(true),
@@ -140,6 +142,24 @@ fn parse_order(value: &str) -> Result<Vec<OrderTerm>, ApiError> {
             Ok(order)
         })
         .collect()
+}
+
+/// `column.desc` or `relation(column).desc` as the related resource, the
+/// column and the modifiers with their leading dot.
+fn split_order_term(term: &str) -> Result<(Option<String>, &str, &str), ApiError> {
+    let dot = |text: &str| text.find('.').unwrap_or(text.len());
+    let paren = term.find('(').filter(|open| *open < dot(term));
+    let Some(open) = paren else {
+        let (column, modifiers) = term.split_at(dot(term));
+        return Ok((None, column, modifiers));
+    };
+    let invalid = || parse_error(format!("invalid order term \"{term}\""));
+    let relation = unquote(term[..open].trim());
+    let (column, modifiers) = term[open + 1..].rsplit_once(')').ok_or_else(invalid)?;
+    if relation.is_empty() || !(modifiers.is_empty() || modifiers.starts_with('.')) {
+        return Err(invalid());
+    }
+    Ok((Some(relation), column, modifiers))
 }
 
 #[cfg(test)]
@@ -159,6 +179,18 @@ mod tests {
         assert_eq!((level.conditions.len(), level.limit), (2, Some(3)));
         assert_eq!(level.order[0].descending, Some(true));
         assert_eq!(level.order[0].nulls_first, Some(false));
+    }
+
+    #[test]
+    fn reads_related_order_terms() {
+        let query = parse("order=author(name).desc.nullsfirst,id").unwrap();
+        let order = query.root().order;
+        assert_eq!((order[0].relation.as_deref(), order[0].field.column.as_str()), (Some("author"), "name"));
+        assert_eq!((order[0].descending, order[0].nulls_first), (Some(true), Some(true)));
+        assert_eq!(order[1].relation, None);
+        for bad in ["order=a(b", "order=(b)", "order=a(b)c", "order=a()"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

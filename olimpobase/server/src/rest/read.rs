@@ -57,7 +57,7 @@ pub async fn fetch(
     let level = query.root();
     let projection = renderer.projection(relation, "_t0", &query.select, &[])?;
     let filters = renderer.filters(relation, "_t0", &[], &query.select, &[], &level)?;
-    let order = renderer.order(relation, "_t0", &level.order)?;
+    let order = renderer.order(relation, "_t0", &query.select, &[], &level.order)?;
     let page = format!(
         "_page as (select {} from {from} as _t0{}{filters}{order} limit {} offset {})",
         projection.columns(),
