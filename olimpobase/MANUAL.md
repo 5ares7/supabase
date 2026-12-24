@@ -31,7 +31,7 @@ Se ejecuta en el nodo Proxmox donde vivirá el contenedor. Crea uno nuevo llamad
 toca ningún otro.
 
 ```bash
-V=0.2.0; B=https://github.com/5ares7/supabase/releases/download/olimpobase-v$V
+V=0.3.0; B=https://github.com/5ares7/supabase/releases/download/olimpobase-v$V
 mkdir -p /root/olimpobase && cd /root/olimpobase
 curl -fsSLO "$B/olimpobase-$V-linux-x86_64.tar.gz" && curl -fsSLO "$B/crear-ct.sh" && curl -fsSLO "$B/SHA256SUMS"
 sha256sum -c SHA256SUMS && bash crear-ct.sh --paquete "olimpobase-$V-linux-x86_64.tar.gz"

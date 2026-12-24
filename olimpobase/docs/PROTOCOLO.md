@@ -26,6 +26,19 @@ Rutas base: `/auth/v1`, `/rest/v1`, `/storage/v1`, `/realtime/v1`. Toda petició
 | `admin.getUserById` / `updateUserById` / `deleteUser` | `GET` / `PUT` / `DELETE /admin/users/{id}` | Usuario |
 | `getClaims` | `GET /.well-known/jwks.json` | `{keys:[]}` (HS256: el cliente cae a `GET /user`) |
 
+| MFA | `POST /factors` `{factor_type:"totp",friendly_name}`, `POST /factors/{id}/challenge`, `POST /factors/{id}/verify` `{challenge_id,code}`, `DELETE /factors/{id}` | Factor con `totp:{qr_code,secret,uri}`; reto; sesión `aal2` |
+| `admin.mfa` | `GET` / `DELETE /admin/users/{id}/factors[/{factor}]` | Factores |
+| `signInWithOAuth` | `GET /authorize?provider=&redirect_to=&scopes=&code_challenge=` | 302 al proveedor; vuelve por `/callback` con `?code=` o la sesión en el fragmento |
+| `signInWithIdToken` | `POST /token?grant_type=id_token` `{provider,id_token,nonce}` | Sesión |
+| `linkIdentity` / `unlinkIdentity` | `GET /user/identities/authorize`, `DELETE /user/identities/{id}` | `{url}`; vacío |
+| `reauthenticate` | `GET /reauthenticate` | `{}`; el código va en `nonce` al cambiar la contraseña |
+| teléfono | `phone` en lugar de `email` en `/signup`, `/token`, `/otp`, `/resend`, `/verify` (`sms`, `phone_change`) y `/user` | Igual que con correo |
+
+El SMS lo envía `OB_SMS_HOOK_URL`: recibe `{user, sms:{otp}}` firmado como Standard Webhooks. La
+petición espera su respuesta, así que el tiempo puede revelar si un número recibe mensaje.
+`OB_ACCESS_TOKEN_HOOK` recibe `{user_id, claims, authentication_method}` y devuelve `{claims}` o
+`{error}`; si falla o quita un dato obligatorio, no se emite la sesión.
+
 Sesión: `{access_token, token_type:"bearer", expires_in, expires_at, refresh_token, user}`.
 Usuario: `{id, aud, role, email, email_confirmed_at, phone, confirmed_at, last_sign_in_at,
 app_metadata:{provider,providers}, user_metadata, identities:[], created_at, updated_at,

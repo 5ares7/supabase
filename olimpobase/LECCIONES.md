@@ -96,3 +96,12 @@ Cada error encontrado se registra con su causa raíz, la corrección y la regla 
   `allow-same-origin` (los archivos ya lo hacían) y todo el servidor envía `nosniff`.
 - **Prueba:** `pages_from_functions_cannot_act_as_the_panel`.
 - **Regla:** todo contenido ajeno servido en el dominio del panel va aislado.
+
+## L-012 — Una migración publicada se editó en la rama
+
+- **Síntoma:** la versión 0.2.0 se publicó mientras la rama seguía ampliando `0009`. Quien la tuviera
+  instalada no habría podido actualizar: `migration … was modified`.
+- **Causa raíz:** la regla «una migración publicada no se edita» dependía de la memoria.
+- **Corrección:** lo añadido pasó a `0011`, y `db/migrations/publicadas.sha256` fija las publicadas.
+- **Prueba:** `published_migrations_never_change`, más el ensayo de actualización desde 0.2.0.
+- **Regla:** al publicar una versión, sus migraciones entran en esa lista.
