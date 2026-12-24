@@ -91,6 +91,7 @@ OB_TRUST_PROXY_HEADERS=$confiar
 OB_STORAGE_DIR=$DATOS/storage
 OB_SQL_API_ENABLED=true
 OB_DENO=/usr/local/bin/olimpobase-deno
+OB_FUNCTIONS_DIR=$DATOS/functions
 OB_PANEL_USER=admin
 OB_PANEL_PASSWORD=$(openssl rand -hex 16)
 CONF
@@ -142,7 +143,7 @@ if ! systemctl restart olimpobase || ! olimpobase-ctl esperar; then
   falla 'el servicio no arrancó'
 fi
 # Estadísticas de consultas que muestra el panel.
-como_pg -d olimpobase -c 'create extension if not exists pg_stat_statements with schema extensions' 2>/dev/null
+como_pg -d olimpobase -c 'create extension if not exists pg_stat_statements with schema extensions'
 
 paso 'Listo'
 olimpobase-ctl estado
