@@ -79,7 +79,8 @@ async fn row_results_take_filters_embeds_and_counts() {
 
     let body = call(&app, "one_item", &a, json!({ "item_id": 1 })).await.body;
     assert_eq!(body["name"], "a-one");
-    // As in PostgREST, an invisible composite row is an object of nulls.
+    // Postgres yields one all-null row when a composite function matches
+    // nothing, and it is passed through.
     assert_eq!(
         call(&app, "one_item", &a, json!({ "item_id": 2 })).await.body,
         json!({ "id": null, "owner": null, "name": null })

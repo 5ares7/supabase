@@ -12,6 +12,12 @@ pub fn parse_error(message: impl Into<String>) -> ApiError {
 /// Deepest bracket nesting accepted anywhere in a query string.
 const MAX_BRACKETS: usize = 32;
 
+/// Whether a `"` after `previous` starts a quoted value or name rather than
+/// being part of unquoted text.
+fn opens_quote(previous: char, separator: char, open: Option<&char>) -> bool {
+    previous == separator || matches!(previous, ',' | '(' | '.' | ':' | '!' | '>') || matches!(open, Some('{' | '['))
+}
+
 /// Split at `separator` outside quotes and brackets.
 ///
 /// `{` and `[` only open a group when they start an operand (after `.`), so
@@ -31,7 +37,7 @@ pub fn split_top(input: &str, separator: char) -> Result<Vec<&str>, ApiError> {
             }
         } else {
             match ch {
-                '"' => quoted = true,
+                '"' if opens_quote(previous, separator, stack.last()) => quoted = true,
                 '(' => stack.push('('),
                 '{' | '[' if previous == '.' => stack.push(ch),
                 ')' if stack.pop().is_none() => return Err(parse_error("unbalanced parentheses")),
@@ -60,21 +66,29 @@ pub fn split_top(input: &str, separator: char) -> Result<Vec<&str>, ApiError> {
     Ok(parts)
 }
 
-/// Remove surrounding double quotes and backslash escapes, if quoted.
-pub fn unquote(input: &str) -> String {
-    let Some(inner) = input.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
-        return input.to_owned();
-    };
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars().peekable();
-    while let Some(ch) = chars.next() {
+/// The double quoted string that `input` starts with, unescaped, and what
+/// follows it.
+pub fn quoted_prefix(input: &str) -> Option<(String, &str)> {
+    let mut chars = input.strip_prefix('"')?.char_indices();
+    let mut value = String::new();
+    while let Some((i, ch)) = chars.next() {
         match ch {
-            '\\' => out.extend(chars.next()),
-            '"' if chars.peek() == Some(&'"') => out.extend(chars.next()),
-            _ => out.push(ch),
+            '\\' => value.extend(chars.next().map(|(_, escaped)| escaped)),
+            // `i` counts from after the opening quote.
+            '"' => return Some((value, &input[i + 2..])),
+            _ => value.push(ch),
         }
     }
-    out
+    None
+}
+
+/// Remove the quotes and escapes of a value that is quoted as a whole. As in
+/// PostgREST, any other quote is an ordinary character.
+pub fn unquote(input: &str) -> String {
+    match quoted_prefix(input) {
+        Some((value, "")) => value,
+        _ => input.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -99,7 +113,8 @@ mod tests {
 
     #[test]
     fn unquotes() {
-        assert_eq!(unquote("\"a\\\"b\"\"c\""), "a\"b\"c");
+        assert_eq!(unquote("\"a\\\"b\""), "a\"b");
+        assert_eq!(unquote("\"a\"b\""), "\"a\"b\"");
         assert_eq!(unquote("plain"), "plain");
     }
 }

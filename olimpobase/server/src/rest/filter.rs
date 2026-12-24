@@ -2,7 +2,7 @@
 
 use super::{
     field::Field,
-    lex::{parse_error, split_top, unquote},
+    lex::{parse_error, quoted_prefix, split_top, unquote},
 };
 use crate::error::ApiError;
 
@@ -156,28 +156,28 @@ pub fn parse_list(raw: &str) -> Result<Vec<String>, ApiError> {
         .and_then(|r| r.strip_suffix(')'))
         .ok_or_else(|| parse_error("in. expects a list like (a,b,c)"))?;
     let mut items = Vec::new();
-    let mut current = String::new();
-    let mut quoted = false;
-    let mut chars = inner.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\\' if quoted => current.extend(chars.next()),
-            '"' if quoted && chars.peek() == Some(&'"') => current.extend(chars.next()),
-            '"' => quoted = !quoted,
-            ',' if !quoted => items.push(std::mem::take(&mut current)),
-            _ => current.push(ch),
-        }
-    }
-    if quoted {
-        return Err(parse_error("unterminated quote in list"));
-    }
-    if !inner.is_empty() {
-        items.push(current);
+    let mut rest = (!inner.is_empty()).then_some(inner);
+    while let Some(input) = rest {
+        let (item, tail) = list_item(input);
+        items.push(item);
+        rest = tail.strip_prefix(',');
     }
     if items.len() > MAX_LIST_ITEMS {
         return Err(parse_error("list has too many items"));
     }
     Ok(items)
+}
+
+/// The first item of a list and the text after it. An item is quoted only if
+/// the closing quote also ends it.
+fn list_item(input: &str) -> (String, &str) {
+    match quoted_prefix(input) {
+        Some((value, tail)) if tail.is_empty() || tail.starts_with(',') => (value, tail),
+        _ => {
+            let (item, tail) = input.split_at(input.find(',').unwrap_or(input.len()));
+            (item.to_owned(), tail)
+        }
+    }
 }
 
 /// Parse the value of `and=`/`or=`: `(cond,cond,...)`.
@@ -269,6 +269,18 @@ mod tests {
         assert!(matches!(&conditions[0],
             Condition::Filter { operation: Operation::Compare { value, .. }, .. } if value == "x,)y"));
         assert!(matches!(&conditions[1], Condition::Group { any: false, negate: true, .. }));
+    }
+
+    /// `postgrest-js` sends a quote inside a value as is.
+    #[test]
+    fn a_quote_inside_an_unquoted_value_is_literal() {
+        assert_eq!(parse_list("(5\" pipe,x)").unwrap(), ["5\" pipe", "x"]);
+        assert_eq!(parse_list("(\"a,b\",\"c\\\"d\",)").unwrap(), ["a,b", "c\"d", ""]);
+        assert_eq!(parse_list("(\"a\"b,c)").unwrap(), ["\"a\"b", "c"]);
+        assert_eq!(parse_list("(\"open,c)").unwrap(), ["\"open", "c"]);
+        let tree = parse_group(true, false, "(a.eq.5\" pipe,b.cs.{x,\"y}\"},c.eq.1)").unwrap();
+        let Condition::Group { conditions, .. } = tree else { panic!("group") };
+        assert_eq!(conditions.len(), 3);
     }
 
     #[test]

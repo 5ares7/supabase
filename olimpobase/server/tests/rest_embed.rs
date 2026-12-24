@@ -152,6 +152,9 @@ async fn extended_operators_json_paths_and_logic() {
     assert_eq!(ids("not.or=(id.eq.10,id.eq.11)").await, [12]);
     assert_eq!(ids("and=(id.gt.10,not.or(id.eq.12))").await, [11]);
     assert_eq!(ids("id=not.in.(10,11)").await, [12]);
+    // A quote inside an unquoted value, as `postgrest-js` sends it.
+    assert_eq!(ids("title=in.(5\" pipe,Beta)").await, [11]);
+    assert_eq!(ids("or=(title.eq.5\" pipe,id.eq.10)").await, [10]);
 
     let body = rows(
         &app,
