@@ -43,6 +43,7 @@ use tower_http::{
     limit::RequestBodyLimitLayer,
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
     sensitive_headers::SetSensitiveRequestHeadersLayer,
+    set_header::SetResponseHeaderLayer,
     timeout::TimeoutLayer,
     trace::TraceLayer,
 };
@@ -189,6 +190,10 @@ pub fn router(state: AppState) -> Router {
         .fallback(rest::not_found)
         .layer(middleware::from_fn_with_state(state.logs.clone(), logs::middleware))
         .layer(cors(&state.config))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
         .layer(CatchPanicLayer::new())
         // Only the path is recorded: query strings carry one-time and signed
         // URL tokens.

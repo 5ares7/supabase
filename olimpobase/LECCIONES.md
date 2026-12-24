@@ -32,13 +32,12 @@ Cada error encontrado se registra con su causa raíz, la corrección y la regla 
 - **Regla:** el MSRV declarado debe coincidir con las funciones del lenguaje que se usan; cuando
   falla la resolución, revisar primero el MSRV.
 
-## L-004 — Una comprobación de respaldo que no se había probado
+## L-004 — El empaquetado buscaba la versión donde no está
 
-- **Síntoma:** en el diseño inicial, una restauración fallida podía dejar el servicio sin base.
-- **Causa raíz:** se restauraba sobre la base en uso.
-- **Corrección:** `olimpobase-ctl restaurar` verifica huellas, restaura en una base aparte y solo
-  entonces intercambia los nombres; la anterior se conserva.
-- **Regla:** un respaldo existe cuando se ha restaurado en un ensayo, incluido el caso dañado.
+- **Síntoma:** `no se encontró la versión` al construir el primer paquete.
+- **Causa raíz:** se leía `server/Cargo.toml`, que hereda la versión del `Cargo.toml` de la raíz.
+- **Corrección:** se lee del archivo raíz; el script se detiene si queda vacía.
+- **Regla:** un dato se lee de donde se define, y su ausencia detiene la publicación.
 
 ## L-005 — El límite de peticiones bloqueaba el propio panel
 
@@ -87,3 +86,13 @@ Cada error encontrado se registra con su causa raíz, la corrección y la regla 
 - **Causa raíz:** el proceso no tiene `PATH`, así que fallaba antes de llegar al control.
 - **Corrección:** la prueba usa la ruta absoluta `/usr/bin/id` y exige `NotCapable`.
 - **Regla:** una prueba de seguridad comprueba el motivo del rechazo, no solo que falló.
+
+## L-011 — Una página servida por una función compartía origen con el panel
+
+- **Síntoma:** encontrado en la revisión de seguridad, antes de publicar.
+- **Causa raíz:** funciones y panel viven en el mismo dominio. Un HTML devuelto por una función, o un
+  dato que esta reflejara, podía llamar al panel con la sesión abierta del administrador.
+- **Corrección:** las funciones responden con `Content-Security-Policy: sandbox` sin
+  `allow-same-origin` (los archivos ya lo hacían) y todo el servidor envía `nosniff`.
+- **Prueba:** `pages_from_functions_cannot_act_as_the_panel`.
+- **Regla:** todo contenido ajeno servido en el dominio del panel va aislado.

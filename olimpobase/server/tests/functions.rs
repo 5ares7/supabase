@@ -233,3 +233,15 @@ async fn functions_can_use_the_platform() {
     deno_config.publish("platform", false, &source).await;
     assert_eq!(deno_config.call("platform").await, (StatusCode::OK, json!([{"n": 7}])));
 }
+
+#[tokio::test]
+async fn pages_from_functions_cannot_act_as_the_panel() {
+    let app = App::new().await;
+    let html = "Deno.serve(() => new Response('<b>', { headers: { 'content-type': 'text/html' } }))";
+    app.publish("page", false, html).await;
+    let req = Request::get("/functions/v1/page").body(Body::empty()).unwrap();
+    let res = app.router.clone().oneshot(req).await.unwrap();
+    let policy = res.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.starts_with("sandbox") && !policy.contains("allow-same-origin"), "{policy}");
+    assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+}

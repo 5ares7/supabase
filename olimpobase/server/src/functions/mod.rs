@@ -163,6 +163,12 @@ async fn invoke(
     match tokio::time::timeout(state.config.functions.request_timeout, worker.send(request)).await {
         Ok(Ok(mut response)) => {
             strip_hop_by_hop(response.headers_mut());
+            // The panel lives on this origin: a page served by a function, or a
+            // value it reflects, must not be able to act with its session.
+            response
+                .headers_mut()
+                .entry(header::CONTENT_SECURITY_POLICY)
+                .or_insert(HeaderValue::from_static("sandbox allow-scripts allow-forms allow-popups allow-downloads"));
             Ok(response.map(Body::new).into_response())
         }
         Ok(Err(err)) => {
