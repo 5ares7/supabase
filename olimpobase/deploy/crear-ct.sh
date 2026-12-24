@@ -99,6 +99,12 @@ hacer pct exec "$CTID" -- tar -C /root/olimpobase-paquete --strip-components=1 -
 hacer pct exec "$CTID" -- /root/olimpobase-paquete/instalar.sh "${EXTRA[@]}"
 hacer pct exec "$CTID" -- rm -rf /root/olimpobase-paquete
 
+# La versión nueva ya responde: bastan los tres últimos puntos de retorno propios.
+if [ -n "$existente" ]; then
+  viejos=$(pct listsnapshot "$CTID" | sed -nE 's/.*(antes-[0-9]{8}-[0-9]{6}).*/\1/p' | sort -u | head -n -3)
+  for punto in $viejos; do hacer pct delsnapshot "$CTID" "$punto"; done
+fi
+
 if [ -n "$REPLICA" ]; then
   replicas=$(pvesr list | awk '{print $1}')
   if grep -qx "$CTID-0" <<< "$replicas"; then
