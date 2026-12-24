@@ -23,6 +23,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!("0003_storage"),
     migration!("0004_realtime"),
     migration!("0005_panel"),
+    migration!("0006_functions"),
 ];
 
 /// Arbitrary but fixed key: serializes concurrent runners.

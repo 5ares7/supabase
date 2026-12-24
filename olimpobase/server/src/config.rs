@@ -5,7 +5,7 @@
 
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
-use crate::error::ConfigError;
+use crate::{error::ConfigError, functions::FunctionsConfig};
 
 /// Minimum accepted length, in bytes, for the HS256 signing secret.
 pub const MIN_JWT_SECRET_LEN: usize = 32;
@@ -47,6 +47,7 @@ pub struct Config {
     pub auth: AuthConfig,
     pub storage: StorageConfig,
     pub realtime: RealtimeConfig,
+    pub functions: FunctionsConfig,
 }
 
 /// Single administrator account of the web panel.
@@ -170,6 +171,14 @@ impl Config {
                 max_connections: 1000,
                 max_channels_per_connection: 100,
             },
+            functions: FunctionsConfig {
+                deno: None,
+                root: "./data/functions".into(),
+                request_timeout: Duration::from_secs(150),
+                idle_timeout: Duration::from_secs(300),
+                memory_mb: 256,
+                body_limit_bytes: 20 * 1024 * 1024,
+            },
         }
     }
 
@@ -226,6 +235,14 @@ impl Config {
                 poll_interval: Duration::from_millis(parsed("OB_REALTIME_POLL_MS", 200)?),
                 max_connections: parsed("OB_REALTIME_MAX_CONNECTIONS", 1000)?,
                 max_channels_per_connection: parsed("OB_REALTIME_MAX_CHANNELS", 100)?,
+            },
+            functions: FunctionsConfig {
+                deno: var("OB_DENO").map(PathBuf::from),
+                root: var("OB_FUNCTIONS_DIR").unwrap_or_else(|| "./data/functions".into()).into(),
+                request_timeout: Duration::from_secs(parsed("OB_FUNCTIONS_TIMEOUT_SECS", 150)?),
+                idle_timeout: Duration::from_secs(parsed("OB_FUNCTIONS_IDLE_SECS", 300)?),
+                memory_mb: parsed("OB_FUNCTIONS_MEMORY_MB", 256)?,
+                body_limit_bytes: parsed("OB_FUNCTIONS_BODY_LIMIT_BYTES", 20 * 1024 * 1024)?,
             },
         };
         config.validate()?;

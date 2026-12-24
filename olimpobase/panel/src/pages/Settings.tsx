@@ -12,6 +12,7 @@ const NAMES: Record<string, string> = {
   OB_ACCESS_TOKEN_TTL_SECS: 'Duración de la sesión corta (s)', OB_SMTP_HOST: 'Servidor de correo',
   OB_STORAGE_MAX_OBJECT_BYTES: 'Tamaño máximo de un archivo (bytes)', OB_REALTIME_POSTGRES_CHANGES: 'Cambios de tablas en vivo',
   OB_REALTIME_MAX_CONNECTIONS: 'Máximo de conexiones',
+  OB_DENO: 'Programa que las ejecuta', OB_FUNCTIONS_TIMEOUT_SECS: 'Tiempo máximo por petición (s)', OB_FUNCTIONS_MEMORY_MB: 'Memoria máxima (MB)',
 }
 const show = (value: unknown) => (value === null || value === '' ? 'Sin configurar' : value === true ? 'Sí' : value === false ? 'No' : Array.isArray(value) ? value.join(', ') || 'Ninguno' : String(value))
 

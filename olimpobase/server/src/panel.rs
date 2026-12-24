@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tower::ServiceExt;
 
-use crate::{AppState, api, auth::mint_token, config::PanelConfig, error::ApiError, ratelimit};
+use crate::{AppState, api, auth::mint_token, config::PanelConfig, error::ApiError, functions, ratelimit};
 
 const COOKIE: &str = "olimpo_session";
 const SESSION: Duration = Duration::from_secs(12 * 3600);
@@ -52,6 +52,7 @@ pub fn router(state: &AppState, services: Router<AppState>) -> Router<AppState> 
         .route("/panel/api/keys", get(keys))
         .route("/panel/api/settings", get(settings))
         .route("/panel/api/service/{*path}", any(service))
+        .merge(functions::admin_router().with_state(state.clone()))
         .route_layer(middleware::from_fn_with_state(panel.clone(), require_session));
     Router::new()
         .route("/", get(|| async { Redirect::temporary("/panel/") }))
@@ -213,6 +214,11 @@ async fn settings(State(panel): State<Panel>) -> Response {
         "realtime": {
             "OB_REALTIME_POSTGRES_CHANGES": c.realtime.postgres_changes,
             "OB_REALTIME_MAX_CONNECTIONS": c.realtime.max_connections,
+        },
+        "functions": {
+            "OB_DENO": c.functions.deno,
+            "OB_FUNCTIONS_TIMEOUT_SECS": c.functions.request_timeout.as_secs(),
+            "OB_FUNCTIONS_MEMORY_MB": c.functions.memory_mb,
         },
     }))
     .into_response()

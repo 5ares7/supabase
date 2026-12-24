@@ -10,6 +10,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod functions;
 pub mod identity;
 pub mod logs;
 pub mod migrate;
@@ -60,6 +61,7 @@ pub struct Inner {
     pub admin_pool: Option<Pool>,
     pub realtime: realtime::Hub,
     pub logs: logs::Recorder,
+    pub functions: functions::Runtime,
     schema: RwLock<Arc<SchemaCache>>,
 }
 
@@ -87,6 +89,7 @@ impl AppState {
             IpRateLimiter::new(config.rate_limit_per_second, config.rate_limit_burst, config.trust_proxy_headers);
         Ok(Self(Arc::new(Inner {
             logs: logs::Recorder::new(admin_pool.clone(), config.trust_proxy_headers),
+            functions: functions::Runtime::default(),
             realtime: realtime::Hub::new(&config.realtime),
             config,
             pool,
@@ -171,7 +174,8 @@ pub fn router(state: AppState) -> Router {
         .layer(timeout);
     // Storage streams large bodies and realtime holds connections open, so
     // they enforce their own limits.
-    let services = bounded.merge(storage::router(&state)).merge(realtime::router(&state));
+    let services =
+        bounded.merge(storage::router(&state)).merge(realtime::router(&state)).merge(functions::router(&state));
     // The panel calls the same services in-process, after its own login.
     let panel = panel::router(&state, services.clone());
     let services = services.route_layer(middleware::from_fn_with_state(state.limiter.clone(), ratelimit::middleware));

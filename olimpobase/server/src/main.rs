@@ -59,6 +59,7 @@ async fn serve() -> ExitCode {
     state.limiter.spawn_cleanup();
     realtime::spawn(&state);
     state.logs.spawn();
+    olimpobase::functions::spawn(&state);
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(err) => {
