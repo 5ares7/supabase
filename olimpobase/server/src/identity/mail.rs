@@ -3,12 +3,17 @@
 use std::time::Duration;
 
 use lettre::{
-    AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor, message::Mailbox, message::MultiPart,
-    transport::smtp::authentication::Credentials,
+    AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
+    message::Mailbox,
+    message::MultiPart,
+    transport::smtp::{
+        authentication::Credentials,
+        client::{Certificate, Tls, TlsParameters},
+    },
 };
 
 use super::links::{Issued, Kind};
-use crate::config::SmtpConfig;
+use crate::config::{SmtpConfig, SmtpTls};
 
 pub struct Mailer {
     transport: AsyncSmtpTransport<Tokio1Executor>,
@@ -18,24 +23,27 @@ pub struct Mailer {
 impl Mailer {
     /// `None`, with the reason logged, when the settings are unusable.
     pub fn new(config: &SmtpConfig) -> Option<Self> {
-        let builder = if !config.tls {
-            Ok(AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&config.host))
-        } else if config.port == 465 {
-            AsyncSmtpTransport::<Tokio1Executor>::relay(&config.host)
-        } else {
-            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&config.host)
-        };
-        let mut builder = builder
-            .map_err(|err| tracing::error!(%err, "invalid SMTP settings; email is disabled"))
-            .ok()?
+        Self::build(config).map_err(|err| tracing::error!(%err, "invalid SMTP settings; email is disabled")).ok()
+    }
+
+    fn build(config: &SmtpConfig) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&config.host)
             .port(config.port)
             .timeout(Some(Duration::from_secs(10)));
+        let implicit = config.tls == SmtpTls::Implicit || (config.tls == SmtpTls::Auto && config.port == 465);
+        if config.tls != SmtpTls::Off {
+            let mut parameters = TlsParameters::builder(config.host.clone());
+            if let Some(path) = &config.ca_file {
+                parameters = parameters.add_root_certificate(Certificate::from_pem(&std::fs::read(path)?)?);
+            }
+            let parameters = parameters.build_rustls()?;
+            // `Required` fails rather than continuing in plain text.
+            builder = builder.tls(if implicit { Tls::Wrapper(parameters) } else { Tls::Required(parameters) });
+        }
         if let (Some(user), Some(password)) = (&config.username, &config.password) {
             builder = builder.credentials(Credentials::new(user.clone(), password.clone()));
         }
-        let from =
-            config.from.parse().map_err(|err| tracing::error!(%err, "invalid OB_SMTP_FROM; email is disabled")).ok()?;
-        Some(Self { transport: builder.build(), from })
+        Ok(Self { transport: builder.build(), from: config.from.parse()? })
     }
 
     /// Deliver in the background: the request must not wait for the relay, and

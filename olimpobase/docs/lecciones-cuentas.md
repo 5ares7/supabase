@@ -64,3 +64,13 @@ Errores reales encontrados durante el desarrollo de `/auth/v1` y `/storage/v1`.
 - Causa raíz: valores por defecto y `.ok()` sobre errores reales.
 - Corrección: 422 `validation_failed`, 429, sin `ETag`, y la causa en el registro.
 - Regla: el valor por defecto es para lo ausente, no para lo erróneo.
+
+## C-011 Clippy rechaza el proveedor `ring` de rustls en el relé de prueba
+
+- Síntoma: `use of deprecated function ... ring::default_provider` y, al usar `ServerConfig::builder()`,
+  `use of deprecated associated function`.
+- Causa raíz: rustls 0.23.49 marca como obsoleto el proveedor `ring` (sin intercambio de claves
+  poscuántico) y el constructor con proveedor implícito.
+- Corrección: el relé de prueba usa `builder_with_provider` con `aws_lc_rs`, solo como dependencia de
+  desarrollo. Producción no cambia (lettre elige su proveedor de forma explícita).
+- Regla: ante una API obsoleta se migra a la recomendada; no se silencia el aviso.

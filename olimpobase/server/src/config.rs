@@ -83,8 +83,34 @@ pub struct SmtpConfig {
     pub username: Option<String>,
     pub password: Option<String>,
     pub from: String,
-    /// `false` only for a relay on a trusted network.
-    pub tls: bool,
+    pub tls: SmtpTls,
+    /// PEM certificates trusted in addition to the public roots, for a relay
+    /// with a private certificate authority.
+    pub ca_file: Option<PathBuf>,
+}
+
+/// How the connection to the relay is protected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmtpTls {
+    /// Implicit TLS on port 465, mandatory STARTTLS elsewhere.
+    Auto,
+    Starttls,
+    Implicit,
+    /// Plain text, only for a relay on a trusted network.
+    Off,
+}
+
+impl std::str::FromStr for SmtpTls {
+    type Err = ();
+    fn from_str(value: &str) -> Result<Self, ()> {
+        match value {
+            "true" => Ok(Self::Auto),
+            "starttls" => Ok(Self::Starttls),
+            "implicit" => Ok(Self::Implicit),
+            "false" => Ok(Self::Off),
+            _ => Err(()),
+        }
+    }
 }
 
 impl std::fmt::Debug for SmtpConfig {
@@ -226,7 +252,8 @@ impl Config {
                         username: var("OB_SMTP_USER"),
                         password: var("OB_SMTP_PASSWORD"),
                         from: required("OB_SMTP_FROM")?,
-                        tls: parsed("OB_SMTP_TLS", true)?,
+                        tls: parsed("OB_SMTP_TLS", SmtpTls::Auto)?,
+                        ca_file: var("OB_SMTP_CA_FILE").map(PathBuf::from),
                     }),
                 },
             },

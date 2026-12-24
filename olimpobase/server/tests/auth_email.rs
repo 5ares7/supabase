@@ -5,7 +5,7 @@
 mod client;
 mod common;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Router,
@@ -14,13 +14,18 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use client::{Reply, json as call, key, send};
-use olimpobase::config::{Config, SmtpConfig};
+use olimpobase::config::{Config, SmtpConfig, SmtpTls};
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     sync::mpsc,
+};
+use tokio_rustls::{
+    TlsAcceptor,
+    rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer},
 };
 
 const DB: &str = "ob_test_authmail";
@@ -80,15 +85,34 @@ fn decode(body: &str) -> String {
     String::from_utf8(bytes).expect("mail is UTF-8")
 }
 
-async fn session(stream: TcpStream, inbox: mpsc::UnboundedSender<Mail>) -> std::io::Result<()> {
-    let (read, mut write) = stream.into_split();
-    let mut lines = BufReader::new(read).lines();
-    write.write_all(b"220 fake ESMTP\r\n").await?;
+/// Speak SMTP until the client quits. Returns early, handing the stream back,
+/// when the client asks to start TLS.
+async fn converse<S>(
+    stream: S,
+    greet: bool,
+    offer_starttls: bool,
+    inbox: &mpsc::UnboundedSender<Mail>,
+) -> std::io::Result<Option<S>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut lines = BufReader::new(stream).lines();
+    if greet {
+        lines.get_mut().write_all(b"220 fake ESMTP\r\n").await?;
+    }
     let mut to = String::new();
     while let Some(line) = lines.next_line().await? {
         let command = line.to_ascii_uppercase();
+        if offer_starttls && command.starts_with("EHLO") {
+            lines.get_mut().write_all(b"250-fake\r\n250 STARTTLS\r\n").await?;
+            continue;
+        }
+        if offer_starttls && command.starts_with("STARTTLS") {
+            lines.get_mut().write_all(b"220 go ahead\r\n").await?;
+            return Ok(Some(lines.into_inner().into_inner()));
+        }
         let reply: &[u8] = if command.starts_with("DATA") {
-            write.write_all(b"354 go\r\n").await?;
+            lines.get_mut().write_all(b"354 go\r\n").await?;
             let mut data = String::new();
             while let Some(line) = lines.next_line().await? {
                 if line == "." {
@@ -105,7 +129,7 @@ async fn session(stream: TcpStream, inbox: mpsc::UnboundedSender<Mail>) -> std::
             }
             b"250 queued\r\n"
         } else if command.starts_with("QUIT") {
-            write.write_all(b"221 bye\r\n").await?;
+            lines.get_mut().write_all(b"221 bye\r\n").await?;
             break;
         } else {
             if command.starts_with("RCPT TO:") {
@@ -113,9 +137,13 @@ async fn session(stream: TcpStream, inbox: mpsc::UnboundedSender<Mail>) -> std::
             }
             b"250 ok\r\n"
         };
-        write.write_all(reply).await?;
+        lines.get_mut().write_all(reply).await?;
     }
-    Ok(())
+    Ok(None)
+}
+
+async fn session(stream: TcpStream, inbox: mpsc::UnboundedSender<Mail>) -> std::io::Result<()> {
+    converse(stream, true, false, &inbox).await.map(|_| ())
 }
 
 struct Harness {
@@ -143,7 +171,8 @@ async fn harness_with(adjust: impl FnOnce(&mut Config)) -> Harness {
         username: None,
         password: None,
         from: "Olimpobase <no-reply@example.com>".into(),
-        tls: false,
+        tls: SmtpTls::Off,
+        ca_file: None,
     });
     config.auth.redirect_allow_list = vec!["https://app.example.com/*".into()];
     adjust(&mut config);
@@ -526,4 +555,87 @@ async fn invitations_and_generated_links() {
     let body = json!({ "type": "recovery", "email": "nobody@example.com" });
     let r = call(&h.app, Method::POST, "/auth/v1/admin/generate_link", admin, body).await;
     assert_eq!(r.text("code"), "user_not_found");
+}
+
+/// A certificate authority of the test's own and a relay certificate under it.
+fn test_pki() -> (String, TlsAcceptor) {
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca = CertificateParams::new(Vec::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca_cert = ca.self_signed(&ca_key).unwrap();
+    let issuer = Issuer::new(ca, ca_key);
+    let key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["localhost".to_owned()]).unwrap().signed_by(&key, &issuer).unwrap();
+    let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.der().clone()], PrivatePkcs8KeyDer::from(key.serialize_der()).into())
+        .unwrap();
+    (ca_cert.pem(), TlsAcceptor::from(Arc::new(config)))
+}
+
+/// A relay that only accepts mail inside TLS.
+async fn tls_relay(acceptor: TlsAcceptor, starttls: bool) -> (u16, mpsc::UnboundedReceiver<Mail>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (sender, inbox) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (acceptor, sender) = (acceptor.clone(), sender.clone());
+            tokio::spawn(async move {
+                let stream = if starttls {
+                    match converse(stream, true, true, &sender).await {
+                        Ok(Some(stream)) => stream,
+                        _ => return,
+                    }
+                } else {
+                    stream
+                };
+                // A client that rejects the certificate fails here.
+                if let Ok(stream) = acceptor.accept(stream).await {
+                    // A broken pipe here shows up as a mail that never arrives.
+                    let _ = converse(stream, !starttls, false, &sender).await;
+                }
+            });
+        }
+    });
+    (port, inbox)
+}
+
+async fn sends_over(mode: SmtpTls, trust_ca: bool, address: &str) -> Option<Mail> {
+    let (ca, acceptor) = test_pki();
+    let (port, mut inbox) = tls_relay(acceptor, mode == SmtpTls::Starttls).await;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), ca).unwrap();
+    let mut config = common::config(DB);
+    config.auth.smtp = Some(SmtpConfig {
+        host: "localhost".into(),
+        port,
+        username: None,
+        password: None,
+        from: "Olimpobase <no-reply@example.com>".into(),
+        tls: mode,
+        ca_file: trust_ca.then(|| file.path().to_owned()),
+    });
+    let app = common::router(DB, "", config).await;
+    let r = call(&app, Method::POST, "/auth/v1/otp", Some(&key("anon")), json!({ "email": address })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    tokio::time::timeout(Duration::from_secs(3), inbox.recv()).await.ok().flatten()
+}
+
+#[tokio::test]
+async fn delivers_over_starttls_and_implicit_tls() {
+    for (mode, address) in [(SmtpTls::Starttls, "starttls@example.com"), (SmtpTls::Implicit, "implicit@example.com")] {
+        let mail = sends_over(mode, true, address).await.unwrap_or_else(|| panic!("no mail over {mode:?}"));
+        assert_eq!(mail.to, address);
+    }
+}
+
+#[tokio::test]
+async fn an_untrusted_relay_certificate_gets_no_mail() {
+    for (mode, address) in [(SmtpTls::Starttls, "bad1@example.com"), (SmtpTls::Implicit, "bad2@example.com")] {
+        assert!(sends_over(mode, false, address).await.is_none(), "{mode:?}");
+    }
 }
