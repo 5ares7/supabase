@@ -95,6 +95,21 @@ pub async fn set_identity(tx: &Transaction<'_>, user: Uuid, email: &str) -> Resu
         &[&Uuid::new_v4(), &user.to_string(), &user, &data],
     )
     .await?;
+    refresh_providers(tx, user).await
+}
+
+/// Recompute the providers listed in `app_metadata` from the identities, so
+/// that adding one never hides the others.
+pub async fn refresh_providers(tx: &Transaction<'_>, user: Uuid) -> Result<(), AuthError> {
+    tx.execute(
+        "update auth.users u set updated_at = now(), raw_app_meta_data = u.raw_app_meta_data || \
+           coalesce((select jsonb_build_object('provider', (array_agg(i.provider order by i.created_at))[1], \
+                                               'providers', jsonb_agg(i.provider order by i.created_at)) \
+                     from auth.identities i where i.user_id = u.id having count(*) > 0), '{}'::jsonb) \
+         where u.id = $1",
+        &[&user],
+    )
+    .await?;
     Ok(())
 }
 

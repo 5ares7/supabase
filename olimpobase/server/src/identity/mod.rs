@@ -12,6 +12,7 @@ mod grants;
 mod links;
 mod mail;
 mod mfa;
+mod oauth;
 mod password;
 mod redirect;
 mod session;
@@ -48,6 +49,7 @@ struct Service {
     hasher: Hasher,
     mailer: Option<Mailer>,
     credentials: IpRateLimiter,
+    oauth: Option<oauth::Providers>,
 }
 
 type Svc = Extension<Arc<Service>>;
@@ -60,6 +62,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         hasher: Hasher::new(),
         mailer: config.auth.smtp.as_ref().and_then(Mailer::new),
         credentials,
+        oauth: oauth::Providers::new(state),
     });
 
     // Endpoints that test or mint credentials get the stricter limiter.
@@ -73,7 +76,10 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .route("/factors/{id}/verify", post(mfa::verify))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_apikey));
     // Reached from an email client, so it cannot carry an apikey.
-    let links = Router::new().route("/verify", get(email_flows::verify_link));
+    let links = Router::new()
+        .route("/verify", get(email_flows::verify_link))
+        .route("/authorize", get(oauth::authorize))
+        .route("/callback", get(oauth::callback));
     let limited = limited.merge(links).route_layer(middleware::from_fn_with_state(Arc::clone(&service), limit));
 
     let keyed = Router::new()
@@ -90,7 +96,8 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .route("/admin/generate_link", post(admin::generate_link))
         .route("/admin/users", get(admin::list_users).post(admin::create_user))
         .route("/admin/users/{id}", get(admin::get_user).put(admin::update_user).delete(admin::delete_user))
-        .route("/authorize", get(provider_disabled))
+        .route("/user/identities/authorize", get(oauth::link_authorize))
+        .route("/user/identities/{id}", delete(oauth::unlink))
         .route("/sso", post(provider_disabled))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_apikey));
 
@@ -137,13 +144,17 @@ fn body<T: DeserializeOwned>(bytes: &Bytes) -> Result<T, AuthError> {
     serde_json::from_slice(raw).map_err(|_| AuthError::validation("Invalid JSON body"))
 }
 
-async fn settings(State(state): State<AppState>) -> Json<Value> {
+async fn settings(State(state): State<AppState>, service: Svc) -> Json<Value> {
     let auth = &state.config.auth;
+    let mut external = json!({
+        "email": true, "phone": false, "anonymous_users": auth.anonymous_users,
+        "apple": false, "azure": false, "github": false, "google": false,
+    });
+    for name in service.oauth.iter().flat_map(oauth::Providers::names) {
+        external[name] = true.into();
+    }
     Json(json!({
-        "external": {
-            "email": true, "phone": false, "anonymous_users": auth.anonymous_users,
-            "apple": false, "azure": false, "github": false, "google": false,
-        },
+        "external": external,
         "disable_signup": auth.disable_signup,
         "mailer_autoconfirm": auth.autoconfirm,
         "phone_autoconfirm": false,

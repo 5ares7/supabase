@@ -9,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Svc, begin, body, error::AuthError, links, password, session, users, validate};
+use super::{Svc, begin, body, error::AuthError, links, oauth, password, session, users, validate};
 use crate::AppState;
 
 #[derive(Deserialize)]
@@ -23,6 +23,9 @@ pub struct Grant {
     phone: Option<String>,
     password: Option<String>,
     refresh_token: Option<String>,
+    provider: Option<String>,
+    id_token: Option<String>,
+    nonce: Option<String>,
     auth_code: Option<String>,
     code_verifier: Option<String>,
 }
@@ -39,6 +42,12 @@ pub async fn token(
         Some("password") => with_password(&state, &service, &headers, input).await,
         Some("refresh_token") => refresh(&state, input).await,
         Some("pkce") => pkce(&state, &headers, input).await,
+        Some("id_token") if service.oauth.is_some() => {
+            let (Some(provider), Some(token)) = (input.provider, input.id_token) else {
+                return Err(AuthError::validation("provider and id_token are required"));
+            };
+            oauth::id_token_grant(&state, &service, &headers, &provider, &token, input.nonce.as_deref()).await
+        }
         Some("id_token" | "web3") => Err(AuthError::provider_disabled()),
         _ => Err(AuthError::validation("Unsupported grant_type")),
     }
@@ -117,12 +126,16 @@ async fn pkce(state: &AppState, headers: &HeaderMap, input: Grant) -> Result<Jso
     };
     let mut client = state.pool.get().await?;
     let tx = begin(state, &mut client).await?;
-    let (user_id, method) = links::redeem_auth_code(&tx, &code, &verifier).await?;
+    let redeemed = links::redeem_auth_code(&tx, &code, &verifier).await?;
+    let user_id = redeemed.user;
     let user = users::by_id(&tx, user_id).await?.ok_or_else(AuthError::flow_state_not_found)?;
     if user.banned {
         return Err(AuthError::user_banned());
     }
-    let session = session::create(state, &tx, user_id, &method, headers).await?;
+    let mut session = session::create(state, &tx, user_id, &redeemed.method, headers).await?;
+    if let Some(sealed) = &redeemed.provider_tokens {
+        oauth::attach_tokens(state, redeemed.flow, sealed, &mut session)?;
+    }
     tx.commit().await?;
     Ok(Json(session))
 }

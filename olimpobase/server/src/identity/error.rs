@@ -58,6 +58,13 @@ errors! {
     mfa_too_many_factors => UNPROCESSABLE_ENTITY, "too_many_enrolled_mfa_factors", "Maximum number of enrolled factors reached";
     mfa_challenge_expired => UNPROCESSABLE_ENTITY, "mfa_challenge_expired", "MFA challenge has expired or does not exist";
     mfa_verification_failed => UNPROCESSABLE_ENTITY, "mfa_verification_failed", "Invalid TOTP code entered";
+    bad_oauth_state => BAD_REQUEST, "bad_oauth_state", "OAuth state is missing, expired or belongs to another browser";
+    bad_oauth_callback => BAD_REQUEST, "bad_oauth_callback", "Sign in with the provider failed";
+    bad_id_token => BAD_REQUEST, "bad_jwt", "ID token could not be verified";
+    provider_email_needs_verification => UNPROCESSABLE_ENTITY, "provider_email_needs_verification", "The provider has not verified this email address";
+    identity_already_exists => UNPROCESSABLE_ENTITY, "identity_already_exists", "Identity is already linked to a user";
+    identity_not_found => NOT_FOUND, "identity_not_found", "Identity not found";
+    single_identity_not_deletable => UNPROCESSABLE_ENTITY, "single_identity_not_deletable", "A user must keep at least one identity";
     anonymous_disabled => UNPROCESSABLE_ENTITY, "anonymous_provider_disabled", "Anonymous sign-ins are disabled";
     bad_code_verifier => BAD_REQUEST, "bad_code_verifier", "Code challenge does not match the code verifier";
     flow_state_not_found => NOT_FOUND, "flow_state_not_found", "Invalid or expired authorization code";

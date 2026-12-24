@@ -274,13 +274,21 @@ pub async fn issue_auth_code(tx: &Transaction<'_>, flow: Uuid) -> Result<String,
     Ok(code)
 }
 
-/// Redeem an authorization code; returns the user and authentication method.
-pub async fn redeem_auth_code(tx: &Transaction<'_>, code: &str, verifier: &str) -> Result<(Uuid, String), AuthError> {
+/// What an authorization code stood for.
+pub struct Redeemed {
+    pub user: Uuid,
+    pub method: String,
+    pub flow: Uuid,
+    /// Sealed provider tokens of an external sign in.
+    pub provider_tokens: Option<Vec<u8>>,
+}
+
+pub async fn redeem_auth_code(tx: &Transaction<'_>, code: &str, verifier: &str) -> Result<Redeemed, AuthError> {
     let row = tx
         .query_opt(
             "delete from auth.flow_state where auth_code_hash = $1 \
              and auth_code_issued_at > now() - make_interval(secs => $2) \
-             returning user_id, authentication_method, code_challenge, code_challenge_method",
+             returning user_id, authentication_method, code_challenge, code_challenge_method, id, provider_tokens",
             &[&crypto::sha256_hex(code), &AUTH_CODE_LIFETIME_SECS],
         )
         .await?
@@ -290,7 +298,7 @@ pub async fn redeem_auth_code(tx: &Transaction<'_>, code: &str, verifier: &str) 
         // Returning early rolls the delete back: a guess does not burn the code.
         return Err(AuthError::bad_code_verifier());
     }
-    Ok((row.get(0), row.get(1)))
+    Ok(Redeemed { user: row.get(0), method: row.get(1), flow: row.get(4), provider_tokens: row.get(5) })
 }
 
 fn verifier_matches(challenge: &str, method: &str, verifier: &str) -> bool {

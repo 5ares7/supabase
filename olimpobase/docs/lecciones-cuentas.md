@@ -84,3 +84,29 @@ Errores reales encontrados durante el desarrollo de `/auth/v1` y `/storage/v1`.
 - Corrección: `users::lock` antes de `require_session`. Prueba
   `updating_a_user_locks_the_user_before_the_session`, que falla sin la corrección.
 - Regla: todo flujo que escriba en `auth.users` toma esa fila antes que sesiones o tokens.
+
+## C-013 Un cambio de correo dejaba `providers` solo con `email`
+
+- Síntoma: al aplicar un cambio de correo, `app_metadata.providers` se reescribía como `["email"]`,
+  ocultando las identidades externas.
+- Causa raíz: la lista se escribía como literal en vez de derivarse de `auth.identities`.
+- Corrección: `users::refresh_providers` recalcula la lista desde las identidades en
+  `set_identity`, al vincular y al desvincular. Aserción en `identities_are_linked_listed_and_unlinked`.
+- Regla: un dato derivado se recalcula desde su origen, no se vuelve a escribir a mano.
+
+## C-014 La clave de prueba "ES256" no era P-256
+
+- Síntoma: `InvalidEcdsaKey` al firmar el ID token del proveedor falso.
+- Causa raíz: con el backend aws-lc, `rcgen::KeyPair::generate()` entrega P-384.
+- Corrección: `KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)`.
+- Regla: en pruebas criptográficas pedir el algoritmo explícito.
+
+## C-015 El disco se llenó durante la verificación
+
+- Síntoma: `No space left on device`; se perdió la salida de la tanda de pruebas y no hubo commit.
+- Causa raíz: `target/debug` de este árbol llegó a 10 GB (depuración completa, incremental y un
+  binario por fichero de pruebas), sumado al del otro árbol de trabajo.
+- Corrección: borrar solo la compilación propia y compilar con `CARGO_INCREMENTAL=0` y
+  `CARGO_PROFILE_DEV_DEBUG=0`; repetir la verificación completa.
+- Regla: con varios árboles de trabajo, compilar sin símbolos de depuración y revisar `df` antes de
+  una tanda larga.
