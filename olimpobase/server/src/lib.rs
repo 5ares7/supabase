@@ -7,6 +7,7 @@
 
 pub mod auth;
 pub mod config;
+pub mod crypto;
 pub mod db;
 pub mod error;
 pub mod functions;
@@ -30,7 +31,7 @@ use std::{
 
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
+    extract::{DefaultBodyLimit, Request},
     http::{HeaderName, HeaderValue, Method, StatusCode, header},
     middleware,
     routing::get,
@@ -189,7 +190,11 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn_with_state(state.logs.clone(), logs::middleware))
         .layer(cors(&state.config))
         .layer(CatchPanicLayer::new())
-        .layer(TraceLayer::new_for_http())
+        // Only the path is recorded: query strings carry one-time and signed
+        // URL tokens.
+        .layer(TraceLayer::new_for_http().make_span_with(
+            |req: &Request| tracing::debug_span!("request", method = %req.method(), path = req.uri().path()),
+        ))
         .layer(SetSensitiveRequestHeadersLayer::new([header::AUTHORIZATION, HeaderName::from_static("apikey")]))
         .layer(PropagateRequestIdLayer::new(request_id.clone()))
         .layer(SetRequestIdLayer::new(request_id, MakeRequestUuid))

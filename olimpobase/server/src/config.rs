@@ -69,6 +69,8 @@ pub struct AuthConfig {
     /// Skip email confirmation on signup.
     pub autoconfirm: bool,
     pub password_min_length: usize,
+    /// Allow `signUp` without email or phone (`signInAnonymously`).
+    pub anonymous_users: bool,
     /// Requests per minute and IP accepted by credential endpoints.
     pub rate_limit_per_minute: u32,
     pub smtp: Option<SmtpConfig>,
@@ -161,6 +163,7 @@ impl Config {
                 disable_signup: false,
                 autoconfirm: false,
                 password_min_length: 8,
+                anonymous_users: false,
                 rate_limit_per_minute: 30,
                 smtp: None,
             },
@@ -213,6 +216,7 @@ impl Config {
                 disable_signup: parsed("OB_DISABLE_SIGNUP", false)?,
                 autoconfirm: parsed("OB_AUTOCONFIRM", false)?,
                 password_min_length: parsed("OB_PASSWORD_MIN_LENGTH", 8)?,
+                anonymous_users: parsed("OB_ANONYMOUS_USERS", false)?,
                 rate_limit_per_minute: parsed("OB_AUTH_RATE_LIMIT_PER_MINUTE", 30)?,
                 smtp: match var("OB_SMTP_HOST") {
                     None => None,

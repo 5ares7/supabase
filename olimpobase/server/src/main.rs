@@ -1,6 +1,6 @@
 use std::{net::SocketAddr, process::ExitCode};
 
-use olimpobase::{AppState, auth, config::Config, migrate, realtime, router};
+use olimpobase::{AppState, auth, config::Config, functions, migrate, realtime, router, storage};
 use tracing_subscriber::{EnvFilter, fmt};
 
 const USAGE: &str = "\
@@ -59,7 +59,8 @@ async fn serve() -> ExitCode {
     state.limiter.spawn_cleanup();
     realtime::spawn(&state);
     state.logs.spawn();
-    olimpobase::functions::spawn(&state);
+    functions::spawn(&state);
+    storage::spawn(&state);
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(err) => {
