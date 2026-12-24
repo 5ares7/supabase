@@ -56,7 +56,9 @@ async fn session_gives_administrative_access_without_exposing_the_key() {
     let query = json!({"query": "select current_setting('is_superuser') as su"});
     let uri = "/panel/api/service/pg/query";
 
-    assert_eq!(send(&app, "POST", uri, &[], query.clone()).await.status(), StatusCode::UNAUTHORIZED);
+    let anonymous = send(&app, "POST", uri, &[], query.clone()).await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    assert!(anonymous.headers().contains_key("x-panel-session-ended"));
     let wrong = json!({"username": "admin", "password": "wrong"});
     assert_eq!(send(&app, "POST", "/panel/api/login", &[], wrong).await.status(), StatusCode::UNAUTHORIZED);
 
@@ -81,6 +83,11 @@ async fn session_gives_administrative_access_without_exposing_the_key() {
     assert!(!settings.contains(PASSWORD) && !settings.contains(common::SECRET));
 
     // The service path only reaches the services, never the panel again.
+    // Every service accepts the panel, whichever way it reads the key.
+    for path in ["rest/v1/", "auth/v1/admin/users", "storage/v1/bucket"] {
+        let res = send(&app, "GET", &format!("/panel/api/service/{path}"), &session, Value::Null).await;
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+    }
     let nested = send(&app, "GET", "/panel/api/service/panel/api/keys", &session, Value::Null).await;
     assert_eq!(nested.status(), StatusCode::NOT_FOUND);
 }

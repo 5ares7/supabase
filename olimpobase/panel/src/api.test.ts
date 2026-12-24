@@ -29,13 +29,14 @@ test('reads the message of every service', async () => {
   await expect(panel('x')).rejects.toBeInstanceOf(ApiFailure)
 })
 
-test('announces an expired session, but not a wrong password', async () => {
+test('announces an ended session, but not a 401 from a service', async () => {
   const listener = vi.fn()
   const stop = onExpired(listener)
   answer(401, '{"message":"no"}')
-  await expect(panel('login')).rejects.toThrow('no')
+  await expect(panel('service/auth/v1/user')).rejects.toThrow('no')
   expect(listener).not.toHaveBeenCalled()
-  await expect(panel('keys')).rejects.toThrow('no')
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401, headers: { 'x-panel-session-ended': '1' } })))
+  await expect(panel('keys')).rejects.toBeInstanceOf(ApiFailure)
   expect(listener).toHaveBeenCalledOnce()
   stop()
 })

@@ -109,9 +109,12 @@ fn cross_origin(req: &Request) -> bool {
     }
 }
 
+const SESSION_ENDED: &str = "x-panel-session-ended";
+
 async fn require_session(State(panel): State<Panel>, req: Request, next: Next) -> Result<Response, ApiError> {
     if !has_session(&panel, req.headers()) {
-        return Err(ApiError::Unauthorized("sign in to the panel"));
+        // The header tells an ended session from a 401 sent by a service.
+        return Ok(([(SESSION_ENDED, "1")], ApiError::Unauthorized("sign in to the panel")).into_response());
     }
     if cross_origin(&req) {
         return Err(ApiError::Forbidden);
@@ -232,8 +235,10 @@ async fn service(State(panel): State<Panel>, mut req: Request) -> Result<Respons
     *req.uri_mut() = uri;
     let token = key(&panel, "service_role", Duration::from_secs(60))?;
     let mut bearer = HeaderValue::try_from(format!("Bearer {token}")).map_err(|_| ApiError::Internal)?;
+    let mut apikey = HeaderValue::try_from(token).map_err(|_| ApiError::Internal)?;
     bearer.set_sensitive(true);
-    req.headers_mut().remove("apikey");
+    apikey.set_sensitive(true);
+    req.headers_mut().insert("apikey", apikey);
     req.headers_mut().remove(header::COOKIE);
     req.headers_mut().insert(header::AUTHORIZATION, bearer);
     // Matched-path data of the outer router would confuse the inner one.
