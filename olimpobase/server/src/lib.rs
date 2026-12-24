@@ -6,6 +6,7 @@
 //! user request runs under a Postgres role with Row Level Security.
 
 pub mod auth;
+pub mod automation;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -110,7 +111,7 @@ impl AppState {
     }
 }
 
-fn build_pool(url: &str, size: usize) -> Result<Pool, ApiError> {
+pub(crate) fn build_pool(url: &str, size: usize) -> Result<Pool, ApiError> {
     let pg_config: tokio_postgres::Config = url.parse().map_err(|err| {
         tracing::error!(error = %err, "invalid database connection string");
         ApiError::Internal
