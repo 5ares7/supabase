@@ -205,6 +205,24 @@ test('files: bucket, upload, link and delete', async () => {
   await page.getByRole('heading', { name: bucket, exact: true }).waitFor({ state: 'detached' })
 })
 
+test('files: an S3 key is shown once and removed', async () => {
+  const name = `respaldos-${suffix}`
+  await open('/archivos')
+  await button('Llaves S3').click()
+  await dialog().getByLabel('Nombre de la llave nueva').fill(name)
+  await button('Crear llave').click()
+  await dialog().getByText('Llave secreta', { exact: true }).waitFor()
+  await dialog().getByRole('cell', { name }).waitFor()
+  await shot('llaves-s3')
+  await page.keyboard.press('Escape')
+  await button('Llaves S3').click()
+  await dialog().getByRole('cell', { name }).waitFor()
+  assert.equal(await dialog().getByText('Llave secreta', { exact: true }).count(), 0)
+  await dialog().getByRole('button', { name: 'Borrar' }).click()
+  await button('Borrar llave').click()
+  await dialog().getByText('No hay llaves').waitFor()
+})
+
 test('automation: a job, a queue and a webhook', async () => {
   await open('/automatizar/tareas')
   await button('Programar tarea').click()

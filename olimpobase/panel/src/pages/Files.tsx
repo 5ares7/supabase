@@ -5,6 +5,7 @@ import { json, panel, service } from '../api'
 import { bytes, when } from '../format'
 import { useLoad } from '../hooks'
 import { Button, Check, Confirm, CopyButton, Dialog, Empty, Input, Ready, Table, Tag, useAction } from '../ui'
+import { S3Keys } from './S3Keys'
 
 interface Bucket { id: string; name: string; public: boolean; file_size_limit: number | null; allowed_mime_types: string[] | null }
 interface Item { name: string; id: string | null; updated_at: string | null; metadata: { size?: number; mimetype?: string } | null }
@@ -17,6 +18,7 @@ export function Files() {
   const selected = name && decodeURIComponent(name)
   const [, go] = useLocation()
   const [form, setForm] = useState<Bucket | 'new'>()
+  const [keys, setKeys] = useState(false)
   const buckets = useLoad(() => service<Bucket[]>('storage/v1/bucket'), [])
   const bucket = buckets.data?.find((b) => b.id === selected)
   return (
@@ -31,10 +33,12 @@ export function Files() {
             </ul>
           )}
         </Ready>
+        <Button onClick={() => setKeys(true)}>Llaves S3</Button>
       </aside>
       {bucket ? <Browser key={bucket.id} bucket={bucket} onEdit={() => setForm(bucket)} onGone={() => { buckets.reload(); go('/archivos') }} /> : (
         <div className="bench-main"><Empty title={buckets.data?.length ? 'Elija un depósito' : 'Aún no hay depósitos'}><Button tone="main" onClick={() => setForm('new')}>Crear depósito</Button></Empty></div>
       )}
+      {keys && <S3Keys onClose={() => setKeys(false)} />}
       {form && <BucketForm bucket={form === 'new' ? undefined : form} onClose={() => setForm(undefined)} onDone={(id) => { buckets.reload(); go(`/archivos/${encodeURIComponent(id)}`) }} />}
     </div>
   )
