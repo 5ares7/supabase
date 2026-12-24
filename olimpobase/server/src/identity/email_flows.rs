@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     Svc, begin, body,
+    email_change::{self, Outcome},
     error::AuthError,
     links::{self, Challenge, Consumed, Issued, Kind},
     mail::Mailer,
@@ -136,15 +137,19 @@ async fn send(
             None => None,
         },
         Purpose::Recovery => users::by_email(&tx, &email).await?.map(|u| (u.id, Kind::Recovery, email.clone())),
+        // The client names the current address.
         Purpose::Resend(Kind::EmailChange) => {
-            // The client names the current address; the mail goes to the new one.
-            match users::by_email(&tx, &email).await? {
-                Some(user) => tx
-                    .query_opt("select email_change from auth.users where id = $1 and email_change <> ''", &[&user.id])
-                    .await?
-                    .map(|row| (user.id, Kind::EmailChange, row.get(0))),
-                None => None,
+            let pending = match users::by_email(&tx, &email).await? {
+                Some(user) if !links::cooling_down(&tx, user.id, Kind::EmailChange).await? => {
+                    email_change::issue(state, &tx, user.id, challenge.as_ref()).await?
+                }
+                _ => Vec::new(),
+            };
+            tx.commit().await?;
+            for (to, issued) in &pending {
+                deliver(state, mailer, to, issued, query.redirect_to.as_deref());
             }
+            return Ok(Json(json!({})));
         }
         Purpose::Resend(kind) => {
             users::by_email(&tx, &email).await?.filter(|u| !u.confirmed).map(|u| (u.id, kind, email.clone()))
@@ -164,21 +169,18 @@ async fn send(
 }
 
 /// Apply what proving control of the mailbox entitles the user to.
-async fn apply(tx: &deadpool_postgres::Transaction<'_>, token: &Consumed) -> Result<(), AuthError> {
+async fn apply(
+    state: &AppState,
+    tx: &deadpool_postgres::Transaction<'_>,
+    token: &Consumed,
+) -> Result<Outcome, AuthError> {
     let user = users::by_id(tx, token.user).await?.ok_or_else(AuthError::otp_expired)?;
     if user.banned {
         return Err(AuthError::user_banned());
     }
-    if token.kind == Kind::EmailChange {
-        tx.execute(
-            "update auth.users set email = $2, email_change = '', email_confirmed_at = now(), \
-             is_anonymous = false, updated_at = now(), \
-             raw_app_meta_data = raw_app_meta_data || '{\"provider\":\"email\",\"providers\":[\"email\"]}' \
-             where id = $1",
-            &[&token.user, &token.email],
-        )
-        .await?;
-        users::set_identity(tx, token.user, &token.email).await?;
+    let mut outcome = Outcome::Changed;
+    if matches!(token.kind, Kind::EmailChange | Kind::EmailChangeCurrent) {
+        outcome = email_change::confirm(state, tx, token).await?;
     } else if !user.confirmed {
         // A password chosen before the mailbox was proven by another route
         // may belong to someone who registered this address without owning it.
@@ -190,8 +192,11 @@ async fn apply(tx: &deadpool_postgres::Transaction<'_>, token: &Consumed) -> Res
         )
         .await?;
     }
-    users::audit(tx, "user_verified", token.user).await
+    users::audit(tx, "user_verified", token.user).await?;
+    Ok(outcome)
 }
+
+const AWAITING_OTHER: &str = "Confirmation link accepted. Please proceed to confirm link sent to the other email";
 
 #[derive(Deserialize)]
 pub struct Verify {
@@ -224,7 +229,10 @@ pub async fn verify(State(state): State<AppState>, headers: HeaderMap, bytes: By
         tx.commit().await?;
         return Err(AuthError::otp_expired());
     };
-    apply(&tx, &consumed).await?;
+    if apply(&state, &tx, &consumed).await? == Outcome::AwaitingOther {
+        tx.commit().await?;
+        return Ok(Json(json!({ "msg": AWAITING_OTHER, "code": 200 })));
+    }
     let session = session::create(&state, &tx, consumed.user, "otp", &headers).await?;
     tx.commit().await?;
     Ok(Json(session))
@@ -264,7 +272,11 @@ async fn follow(state: &AppState, headers: &HeaderMap, query: &LinkQuery, target
     let mut client = state.pool.get().await?;
     let tx = begin(state, &mut client).await?;
     let consumed = links::consume_token(&tx, kinds, token).await?.ok_or_else(AuthError::otp_expired)?;
-    apply(&tx, &consumed).await?;
+    if apply(state, &tx, &consumed).await? == Outcome::AwaitingOther {
+        tx.commit().await?;
+        let message = form_urlencoded::Serializer::new(String::new()).append_pair("message", AWAITING_OTHER).finish();
+        return Ok(with_fragment(target, &message));
+    }
     let location = if let Some(flow) = consumed.flow {
         let code = links::issue_auth_code(&tx, flow).await?;
         with_query(target, "code", &code)

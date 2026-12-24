@@ -74,3 +74,13 @@ Errores reales encontrados durante el desarrollo de `/auth/v1` y `/storage/v1`.
 - Corrección: el relé de prueba usa `builder_with_provider` con `aws_lc_rs`, solo como dependencia de
   desarrollo. Producción no cambia (lettre elige su proveedor de forma explícita).
 - Regla: ante una API obsoleta se migra a la recomendada; no se silencia el aviso.
+
+## C-012 `PUT /user` bloqueaba la sesión antes que el usuario
+
+- Síntoma: un cambio de datos propio podía chocar en bloqueo mutuo con un cambio de contraseña hecho
+  por un administrador sobre el mismo usuario.
+- Causa raíz: `update_user` tomaba la fila de la sesión (`for update`) y después escribía en
+  `auth.users`; el resto de flujos bloquea primero el usuario (regla de C-003, que no se aplicó aquí).
+- Corrección: `users::lock` antes de `require_session`. Prueba
+  `updating_a_user_locks_the_user_before_the_session`, que falla sin la corrección.
+- Regla: todo flujo que escriba en `auth.users` toma esa fila antes que sesiones o tokens.

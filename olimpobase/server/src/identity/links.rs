@@ -18,6 +18,10 @@ pub enum Kind {
     Recovery,
     Invite,
     EmailChange,
+    /// Approval of an email change by the address being replaced.
+    EmailChangeCurrent,
+    /// Code that lets a signed in user change the password.
+    Reauthentication,
 }
 
 impl Kind {
@@ -28,6 +32,8 @@ impl Kind {
             Self::Recovery => "recovery",
             Self::Invite => "invite",
             Self::EmailChange => "email_change",
+            Self::EmailChangeCurrent => "email_change_current",
+            Self::Reauthentication => "reauthentication",
         }
     }
 
@@ -38,7 +44,8 @@ impl Kind {
             Self::Magiclink => "magiclink",
             Self::Recovery => "recovery",
             Self::Invite => "invite",
-            Self::EmailChange => "email_change",
+            Self::EmailChange | Self::EmailChangeCurrent => "email_change",
+            Self::Reauthentication => "reauthentication",
         }
     }
 
@@ -49,7 +56,7 @@ impl Kind {
             "email" | "magiclink" => &[Self::Magiclink, Self::Confirmation],
             "recovery" => &[Self::Recovery],
             "invite" => &[Self::Invite],
-            "email_change" => &[Self::EmailChange],
+            "email_change" => &[Self::EmailChange, Self::EmailChangeCurrent],
             _ => return Err(AuthError::validation("Unsupported verification type")),
         })
     }
@@ -154,7 +161,8 @@ pub async fn issue(
     let sent_column = match kind {
         Kind::Confirmation | Kind::Invite | Kind::Magiclink => "confirmation_sent_at",
         Kind::Recovery => "recovery_sent_at",
-        Kind::EmailChange => "email_change_sent_at",
+        Kind::EmailChange | Kind::EmailChangeCurrent => "email_change_sent_at",
+        Kind::Reauthentication => "reauthentication_sent_at",
     };
     tx.execute(&format!("update auth.users set {sent_column} = now() where id = $1"), &[&user]).await?;
     Ok(Issued { kind, token, code })
@@ -205,12 +213,13 @@ pub async fn consume_code(
     code: &str,
 ) -> Result<Option<Consumed>, AuthError> {
     for &kind in kinds {
-        // An email change is confirmed with the new address.
-        let user = if kind == Kind::EmailChange {
+        // Either side of an email change is named by the address the token
+        // was sent to.
+        let user = if matches!(kind, Kind::EmailChange | Kind::EmailChangeCurrent) {
             tx.query_opt(
-                "select user_id from auth.one_time_tokens where token_type = 'email_change' and relates_to = $1 \
+                "select user_id from auth.one_time_tokens where token_type = $2 and relates_to = $1 \
                  order by created_at desc limit 1",
-                &[&email],
+                &[&email, &kind.name()],
             )
             .await?
             .map(|r| r.get::<_, Uuid>(0))
@@ -218,29 +227,40 @@ pub async fn consume_code(
             users::by_email(tx, email).await?.map(|u| u.id)
         };
         let Some(user) = user else { continue };
-        users::lock(tx, user).await?;
-        let Some(row) = tx
-            .query_opt(
-                "update auth.one_time_tokens set attempts = attempts + 1 \
-                 where user_id = $1 and token_type = $2 and expires_at > now() and attempts < $3 \
-                 returning user_id, relates_to, flow_state_id, code_hash",
-                &[&user, &kind.name(), &MAX_CODE_ATTEMPTS],
-            )
-            .await?
-        else {
-            continue;
-        };
-        let expected: String = row.get(3);
-        if crypto::constant_time_eq(expected.as_bytes(), code_hash(state, user, kind, code)?.as_bytes()) {
-            tx.execute(
-                "delete from auth.one_time_tokens where user_id = $1 and token_type = $2",
-                &[&user, &kind.name()],
-            )
-            .await?;
-            return Ok(Some(consumed(&row, kind)));
+        if let Some(found) = consume_user_code(state, tx, user, kind, code).await? {
+            return Ok(Some(found));
         }
     }
     Ok(None)
+}
+
+/// [`consume_code`] for a user already identified.
+pub async fn consume_user_code(
+    state: &AppState,
+    tx: &Transaction<'_>,
+    user: Uuid,
+    kind: Kind,
+    code: &str,
+) -> Result<Option<Consumed>, AuthError> {
+    users::lock(tx, user).await?;
+    let Some(row) = tx
+        .query_opt(
+            "update auth.one_time_tokens set attempts = attempts + 1 \
+             where user_id = $1 and token_type = $2 and expires_at > now() and attempts < $3 \
+             returning user_id, relates_to, flow_state_id, code_hash",
+            &[&user, &kind.name(), &MAX_CODE_ATTEMPTS],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let expected: String = row.get(3);
+    if !crypto::constant_time_eq(expected.as_bytes(), code_hash(state, user, kind, code)?.as_bytes()) {
+        return Ok(None);
+    }
+    tx.execute("delete from auth.one_time_tokens where user_id = $1 and token_type = $2", &[&user, &kind.name()])
+        .await?;
+    Ok(Some(consumed(&row, kind)))
 }
 
 /// Turn a verified PKCE flow into the authorization code sent to the client.

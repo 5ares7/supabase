@@ -5,6 +5,7 @@
 
 mod account;
 mod admin;
+mod email_change;
 mod email_flows;
 mod error;
 mod grants;
@@ -75,6 +76,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
     let keyed = Router::new()
         .route("/user", get(account::get_user).put(account::update_user))
         .route("/logout", post(account::logout))
+        .route("/reauthenticate", get(account::reauthenticate))
         .route("/settings", get(settings))
         .route("/invite", post(admin::invite))
         .route("/admin/generate_link", post(admin::generate_link))

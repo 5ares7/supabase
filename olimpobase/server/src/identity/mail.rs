@@ -86,6 +86,18 @@ impl Mailer {
         self.send(to, subject, text, html);
     }
 
+    /// Send only the code, for steps taken inside the application.
+    pub fn send_code(&self, to: &str, issued: &Issued) {
+        let (subject, intro, _) = wording(issued.kind);
+        let code = &issued.code;
+        self.send(
+            to,
+            subject,
+            format!("{intro}\n\nTu código: {code}\n\nCaduca en 1 hora. Si no lo pediste, ignora este correo.\n"),
+            format!("<p>{intro}</p><p>Tu código: <strong>{code}</strong></p><p>Caduca en 1 hora.</p>"),
+        );
+    }
+
     /// Tell the current address that a change was requested.
     pub fn send_email_change_notice(&self, to: &str) {
         let body = "Se ha pedido cambiar el correo de tu cuenta. Si no fuiste tú, cambia tu contraseña y \
@@ -101,6 +113,13 @@ fn wording(kind: Kind) -> (&'static str, &'static str, &'static str) {
         Kind::Recovery => ("Restablece tu contraseña", "Has pedido restablecer la contraseña.", "Restablecer"),
         Kind::Invite => ("Te han invitado", "Has recibido una invitación para crear tu cuenta.", "Aceptar invitación"),
         Kind::EmailChange => ("Confirma tu nuevo correo", "Confirma que esta es tu nueva dirección.", "Confirmar"),
+        Kind::EmailChangeCurrent => (
+            "Autoriza el cambio de correo",
+            "Se ha pedido cambiar el correo de tu cuenta. Confirma solo si fuiste tú.",
+            "Autorizar",
+        ),
+        // Sent without a link, by `send_code`.
+        Kind::Reauthentication => ("Tu código de verificación", "Confirma que eres tú.", "Verificar"),
     }
 }
 

@@ -50,6 +50,8 @@ errors! {
     email_provider_disabled => UNPROCESSABLE_ENTITY, "email_provider_disabled", "Email delivery is not configured";
     phone_provider_disabled => UNPROCESSABLE_ENTITY, "phone_provider_disabled", "Phone sign in is not supported";
     provider_disabled => BAD_REQUEST, "provider_disabled", "Unsupported provider: provider is not enabled";
+    reauthentication_needed => BAD_REQUEST, "reauthentication_needed", "Password update requires reauthentication";
+    reauthentication_not_valid => UNPROCESSABLE_ENTITY, "reauthentication_not_valid", "Nonce has expired or is invalid";
     anonymous_disabled => UNPROCESSABLE_ENTITY, "anonymous_provider_disabled", "Anonymous sign-ins are disabled";
     bad_code_verifier => BAD_REQUEST, "bad_code_verifier", "Code challenge does not match the code verifier";
     flow_state_not_found => NOT_FOUND, "flow_state_not_found", "Invalid or expired authorization code";

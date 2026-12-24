@@ -69,6 +69,10 @@ pub struct AuthConfig {
     /// Skip email confirmation on signup.
     pub autoconfirm: bool,
     pub password_min_length: usize,
+    /// An email change needs the current address to approve it too.
+    pub secure_email_change: bool,
+    /// Password changes on sessions older than a day need an emailed code.
+    pub require_reauthentication: bool,
     /// Allow `signUp` without email or phone (`signInAnonymously`).
     pub anonymous_users: bool,
     /// Requests per minute and IP accepted by credential endpoints.
@@ -189,6 +193,8 @@ impl Config {
                 disable_signup: false,
                 autoconfirm: false,
                 password_min_length: 8,
+                secure_email_change: true,
+                require_reauthentication: false,
                 anonymous_users: false,
                 rate_limit_per_minute: 30,
                 smtp: None,
@@ -242,6 +248,8 @@ impl Config {
                 disable_signup: parsed("OB_DISABLE_SIGNUP", false)?,
                 autoconfirm: parsed("OB_AUTOCONFIRM", false)?,
                 password_min_length: parsed("OB_PASSWORD_MIN_LENGTH", 8)?,
+                secure_email_change: parsed("OB_SECURE_EMAIL_CHANGE", true)?,
+                require_reauthentication: parsed("OB_REQUIRE_REAUTHENTICATION", false)?,
                 anonymous_users: parsed("OB_ANONYMOUS_USERS", false)?,
                 rate_limit_per_minute: parsed("OB_AUTH_RATE_LIMIT_PER_MINUTE", 30)?,
                 smtp: match var("OB_SMTP_HOST") {
