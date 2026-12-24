@@ -13,11 +13,11 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::{
-    Svc, begin, body,
+    Svc, begin, body, email_change,
     email_flows::{RedirectQuery, action_link, deliver},
     error::AuthError,
     links::{self, Issued, Kind},
-    redirect, require_admin, session, users, validate,
+    password, redirect, require_admin, session, users, validate,
 };
 use crate::{AppState, auth::ROLE_AUTHENTICATED};
 
@@ -26,6 +26,8 @@ pub struct Attributes {
     email: Option<String>,
     phone: Option<String>,
     password: Option<String>,
+    /// A bcrypt or Argon2 hash from the system the account comes from.
+    password_hash: Option<String>,
     email_confirm: Option<bool>,
     user_metadata: Option<Value>,
     app_metadata: Option<Value>,
@@ -48,12 +50,18 @@ async fn prepare(state: &AppState, service: &Svc, input: Attributes) -> Result<C
     if input.phone.is_some_and(|p| !p.is_empty()) {
         return Err(AuthError::phone_provider_disabled());
     }
-    let hash = match input.password.filter(|p| !p.is_empty()) {
-        Some(password) => {
+    let plain = input.password.filter(|p| !p.is_empty());
+    let hash = match (plain, input.password_hash.filter(|h| !h.is_empty())) {
+        (Some(_), Some(_)) => return Err(AuthError::validation("Only one of password and password_hash")),
+        (Some(password), None) => {
             validate::password(&password, state.config.auth.password_min_length)?;
             Some(service.hasher.hash(&password).await?)
         }
-        None => None,
+        (None, Some(imported)) => {
+            password::check_imported(&imported)?;
+            Some(imported)
+        }
+        (None, None) => None,
     };
     Ok(Changes {
         email: input.email.map(|e| validate::email(&e)).transpose()?,
@@ -142,8 +150,8 @@ pub async fn update_user(
     users::merge_metadata(&tx, id, &changes.app, &changes.data).await?;
     if let Some(email) = changes.email.filter(|e| current.email.as_deref() != Some(e)) {
         tx.execute(
-            "update auth.users set email = $2, email_change = '', is_anonymous = false, updated_at = now() \
-             where id = $1",
+            "update auth.users set email = $2, email_change = '', email_change_confirm_status = 0, \
+             is_anonymous = false, updated_at = now() where id = $1",
             &[&id, &email],
         )
         .await?;
@@ -201,7 +209,7 @@ pub async fn delete_user(
             &[&id],
         )
         .await?;
-        for table in ["identities", "sessions", "one_time_tokens", "flow_state"] {
+        for table in ["identities", "sessions", "one_time_tokens", "flow_state", "mfa_factors"] {
             tx.execute(&format!("delete from auth.{table} where user_id = $1"), &[&id]).await?;
         }
     } else {
@@ -376,14 +384,18 @@ pub async fn generate_link(
             let kind = if input.kind == "recovery" { Kind::Recovery } else { Kind::Magiclink };
             (user.id, kind, email)
         }
-        "email_change_new" => {
+        "email_change_new" | "email_change_current" => {
             let user = existing.ok_or_else(AuthError::user_not_found)?;
             let new_email = validate::email(input.new_email.as_deref().unwrap_or_default())?;
             if users::by_email(&tx, &new_email).await?.is_some() {
                 return Err(AuthError::email_exists());
             }
-            tx.execute("update auth.users set email_change = $2 where id = $1", &[&user.id, &new_email]).await?;
-            (user.id, Kind::EmailChange, new_email)
+            email_change::set_target(&tx, user.id, &new_email).await?;
+            if input.kind == "email_change_current" {
+                (user.id, Kind::EmailChangeCurrent, email)
+            } else {
+                (user.id, Kind::EmailChange, new_email)
+            }
         }
         _ => return Err(AuthError::validation("Unsupported link type")),
     };

@@ -76,7 +76,7 @@ function Login({ onDone }: { onDone: (user: string) => void }) {
     <main className="login">
       <div className="login-art"><Marble className="marble" /></div>
       <form onSubmit={send}>
-        <h1>Olimpobase</h1>
+        <h1>Olimpo</h1>
         <Input label="Usuario" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required />
         <Input label="Contraseña" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required autoFocus />
         <Problem error={error} />
@@ -93,17 +93,17 @@ function Shell({ theme, setTheme, onLeave }: { theme: string; setTheme: (theme: 
   const active = (path: string) => (path === '/' ? location === '/' : location === path || location.startsWith(`${path}/`))
   const title = NAV.flat().find(([path]) => active(path))?.[1]
   useEffect(() => {
-    document.title = title ? `${title} | Olimpobase` : 'Olimpobase'
+    document.title = title ? `${title} | Olimpo` : 'Olimpo'
   }, [title])
   const dark = theme === 'oscuro'
   return (
     <div className="shell">
       <div className="menu">
         <Button tone="quiet" aria-label="Abrir el menú" aria-expanded={open} onClick={() => setOpen(!open)}><Menu size={20} /></Button>
-        {title ?? 'Olimpobase'}
+        {title ?? 'Olimpo'}
       </div>
       <nav className={open ? 'nav open' : 'nav'} aria-label="Secciones">
-        <Link href="/" className="brand"><img src="/panel/olimpo.svg" alt="" />Olimpobase</Link>
+        <Link href="/" className="brand"><img src="/panel/olimpo.svg" alt="" />Olimpo</Link>
         {NAV.map((group, index) => (
           <ul key={index}>
             {group.map(([path, label, Icon]) => (

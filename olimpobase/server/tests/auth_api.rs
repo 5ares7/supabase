@@ -442,3 +442,59 @@ async fn auth_tables_are_private_to_the_identity_role() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn imported_bcrypt_passwords_work_and_are_upgraded() {
+    let app = app().await;
+    let admin = key("service_role");
+    let email = "imported@example.com";
+    // bcrypt of "legacy password", cost 4.
+    let hash = bcrypt::hash("legacy password", 4).unwrap();
+    let body = json!({ "email": email, "password_hash": hash, "email_confirm": true });
+    let r = call(&app, Method::POST, "/auth/v1/admin/users", Some(&admin), body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let stored = || async {
+        let row =
+            admin_db().await.query_one("select encrypted_password from auth.users where email = $1", &[&email]).await;
+        row.unwrap().get::<_, String>(0)
+    };
+    assert_eq!(stored().await, hash);
+    assert_eq!(login(&app, email, "wrong password").await.text("code"), "invalid_credentials");
+    assert_eq!(stored().await, hash);
+    assert_eq!(login(&app, email, "legacy password").await.status, StatusCode::OK);
+    assert!(stored().await.starts_with("$argon2id$"));
+    assert_eq!(login(&app, email, "legacy password").await.status, StatusCode::OK);
+
+    for body in [
+        json!({ "email": "bad1@example.com", "password_hash": "$2b$31$abcdefghijklmnopqrstuuKfdM9PaHY3fRa0vJ5xiXpJzSLGz3PjW" }),
+        json!({ "email": "bad2@example.com", "password_hash": "plaintext" }),
+        json!({ "email": "bad3@example.com", "password_hash": hash, "password": "another password" }),
+    ] {
+        let r = call(&app, Method::POST, "/auth/v1/admin/users", Some(&admin), body).await;
+        assert_eq!(r.text("code"), "validation_failed", "{}", r.body);
+    }
+}
+
+/// An administrator locks the user and then removes its sessions. A password
+/// change that held the session while asking for the user would deadlock.
+#[tokio::test]
+async fn updating_a_user_locks_the_user_before_the_session() {
+    let app = app().await;
+    let session = signup(&app, "lockorder@example.com").await;
+    let id = session["user"]["id"].as_str().unwrap().to_owned();
+    let mut blocker = admin_db().await;
+    let observer = admin_db().await;
+    let tx = blocker.transaction().await.unwrap();
+    tx.query(&format!("select 1 from auth.users where id = '{id}' for no key update"), &[]).await.unwrap();
+    let token = session["access_token"].as_str();
+    let update = call(&app, Method::PUT, "/auth/v1/user", token, json!({ "data": { "a": 1 } }));
+    let other = async {
+        client::wait_for_blocked(&observer, DB, 1).await;
+        tx.batch_execute(&format!("set local lock_timeout = '3s'; delete from auth.sessions where user_id = '{id}'"))
+            .await
+            .expect("the request holds a session while waiting for the user");
+        tx.commit().await.unwrap();
+    };
+    let (r, ()) = tokio::join!(update, other);
+    assert_eq!(r.text("code"), "session_not_found");
+}

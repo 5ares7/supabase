@@ -5,7 +5,7 @@
 mod client;
 mod common;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Router,
@@ -14,13 +14,18 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use client::{Reply, json as call, key, send};
-use olimpobase::config::{Config, SmtpConfig};
+use olimpobase::config::{Config, SmtpConfig, SmtpTls};
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     sync::mpsc,
+};
+use tokio_rustls::{
+    TlsAcceptor,
+    rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer},
 };
 
 const DB: &str = "ob_test_authmail";
@@ -80,15 +85,34 @@ fn decode(body: &str) -> String {
     String::from_utf8(bytes).expect("mail is UTF-8")
 }
 
-async fn session(stream: TcpStream, inbox: mpsc::UnboundedSender<Mail>) -> std::io::Result<()> {
-    let (read, mut write) = stream.into_split();
-    let mut lines = BufReader::new(read).lines();
-    write.write_all(b"220 fake ESMTP\r\n").await?;
+/// Speak SMTP until the client quits. Returns early, handing the stream back,
+/// when the client asks to start TLS.
+async fn converse<S>(
+    stream: S,
+    greet: bool,
+    offer_starttls: bool,
+    inbox: &mpsc::UnboundedSender<Mail>,
+) -> std::io::Result<Option<S>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut lines = BufReader::new(stream).lines();
+    if greet {
+        lines.get_mut().write_all(b"220 fake ESMTP\r\n").await?;
+    }
     let mut to = String::new();
     while let Some(line) = lines.next_line().await? {
         let command = line.to_ascii_uppercase();
+        if offer_starttls && command.starts_with("EHLO") {
+            lines.get_mut().write_all(b"250-fake\r\n250 STARTTLS\r\n").await?;
+            continue;
+        }
+        if offer_starttls && command.starts_with("STARTTLS") {
+            lines.get_mut().write_all(b"220 go ahead\r\n").await?;
+            return Ok(Some(lines.into_inner().into_inner()));
+        }
         let reply: &[u8] = if command.starts_with("DATA") {
-            write.write_all(b"354 go\r\n").await?;
+            lines.get_mut().write_all(b"354 go\r\n").await?;
             let mut data = String::new();
             while let Some(line) = lines.next_line().await? {
                 if line == "." {
@@ -105,7 +129,7 @@ async fn session(stream: TcpStream, inbox: mpsc::UnboundedSender<Mail>) -> std::
             }
             b"250 queued\r\n"
         } else if command.starts_with("QUIT") {
-            write.write_all(b"221 bye\r\n").await?;
+            lines.get_mut().write_all(b"221 bye\r\n").await?;
             break;
         } else {
             if command.starts_with("RCPT TO:") {
@@ -113,9 +137,13 @@ async fn session(stream: TcpStream, inbox: mpsc::UnboundedSender<Mail>) -> std::
             }
             b"250 ok\r\n"
         };
-        write.write_all(reply).await?;
+        lines.get_mut().write_all(reply).await?;
     }
-    Ok(())
+    Ok(None)
+}
+
+async fn session(stream: TcpStream, inbox: mpsc::UnboundedSender<Mail>) -> std::io::Result<()> {
+    converse(stream, true, false, &inbox).await.map(|_| ())
 }
 
 struct Harness {
@@ -143,7 +171,8 @@ async fn harness_with(adjust: impl FnOnce(&mut Config)) -> Harness {
         username: None,
         password: None,
         from: "Olimpobase <no-reply@example.com>".into(),
-        tls: false,
+        tls: SmtpTls::Off,
+        ca_file: None,
     });
     config.auth.redirect_allow_list = vec!["https://app.example.com/*".into()];
     adjust(&mut config);
@@ -408,32 +437,121 @@ async fn pkce_links_yield_a_code_bound_to_the_verifier() {
     assert_eq!(h.post(uri, exchange(verifier)).await.text("code"), "flow_state_not_found");
 }
 
+impl Harness {
+    async fn change_email(&mut self, session: &Value, to: &str) -> [Mail; 2] {
+        let token = session["access_token"].as_str();
+        let r = call(&self.app, Method::PUT, "/auth/v1/user", token, json!({ "email": to })).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        assert_eq!(r.body["new_email"], to);
+        let (first, second) = (self.mail().await, self.mail().await);
+        if first.to == to { [first, second] } else { [second, first] }
+    }
+
+    async fn code_change(&self, email: &str, code: &str) -> Reply {
+        self.post("/auth/v1/verify", json!({ "type": "email_change", "email": email, "token": code })).await
+    }
+
+    async fn email_of(&self, session: &Value) -> Value {
+        let token = session["access_token"].as_str();
+        call(&self.app, Method::GET, "/auth/v1/user", token, Value::Null).await.body["email"].clone()
+    }
+}
+
 #[tokio::test]
-async fn email_change_applies_only_after_the_new_address_confirms() {
+async fn an_email_change_needs_both_addresses() {
     let mut h = harness().await;
     let session = h.confirmed("old@example.com").await;
-    let token = session["access_token"].as_str();
-    let r = call(&h.app, Method::PUT, "/auth/v1/user", token, json!({ "email": "new@example.com" })).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(r.body["email"], "old@example.com");
-    assert_eq!(r.body["new_email"], "new@example.com");
-    let (first, second) = (h.mail().await, h.mail().await);
-    let (confirm, notice) = if first.to == "new@example.com" { (first, second) } else { (second, first) };
-    assert_eq!(confirm.to, "new@example.com");
-    assert_eq!(notice.to, "old@example.com");
-    assert!(!notice.text.contains("/verify"));
+    let [to_new, to_old] = h.change_email(&session, "new@example.com").await;
+    assert_eq!((to_new.to.as_str(), to_old.to.as_str()), ("new@example.com", "old@example.com"));
     // A second request inside the cooldown must say so, not pretend it sent.
     let body = json!({ "email": "other@example.com" });
-    let r = call(&h.app, Method::PUT, "/auth/v1/user", token, body).await;
+    let r = call(&h.app, Method::PUT, "/auth/v1/user", session["access_token"].as_str(), body).await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
     h.no_mail().await;
 
-    let body = json!({ "type": "email_change", "email": "new@example.com", "token": confirm.code() });
-    let r = h.post("/auth/v1/verify", body).await;
+    let r = h.code_change("new@example.com", &to_new.code()).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(r.body["user"]["email"], "new@example.com");
+    assert!(r.body.get("access_token").is_none() && r.text("msg").contains("other email"), "{}", r.body);
+    assert_eq!(h.email_of(&session).await, "old@example.com");
+    // Asking again only re-sends to the side still missing.
+    age_tokens("old@example.com").await;
+    let body = json!({ "type": "email_change", "email": "old@example.com" });
+    assert_eq!(h.post("/auth/v1/resend", body).await.status, StatusCode::OK);
+    let again = h.mail().await;
+    assert_eq!(again.to, "old@example.com");
+    h.no_mail().await;
+
+    let location = h.follow(&again.link()).await;
+    assert_eq!(param(&location, "type"), "email_change");
     assert_eq!(h.login("new@example.com").await.status, StatusCode::OK);
     assert_eq!(h.login("old@example.com").await.text("code"), "invalid_credentials");
+}
+
+#[tokio::test]
+async fn approvals_do_not_carry_over_to_another_target() {
+    let mut h = harness().await;
+    let session = h.confirmed("victim@example.com").await;
+    let [_, to_old] = h.change_email(&session, "wanted@example.com").await;
+    let location = h.follow(&to_old.link()).await;
+    assert!(param(&location, "message").contains("other email"));
+
+    age_tokens("wanted@example.com").await;
+    age_tokens("victim@example.com").await;
+    let [to_attacker, to_old] = h.change_email(&session, "attacker@example.com").await;
+    let r = h.code_change("attacker@example.com", &to_attacker.code()).await;
+    assert!(r.body.get("access_token").is_none(), "{}", r.body);
+    assert_eq!(h.email_of(&session).await, "victim@example.com");
+    // Only the current address can finish it.
+    let r = h.code_change("victim@example.com", &to_old.code()).await;
+    assert_eq!(r.body["user"]["email"], "attacker@example.com", "{}", r.body);
+}
+
+#[tokio::test]
+async fn without_secure_email_change_the_new_address_is_enough() {
+    let mut h = harness_with(|c| c.auth.secure_email_change = false).await;
+    let session = h.confirmed("easy@example.com").await;
+    let [to_new, notice] = h.change_email(&session, "easy2@example.com").await;
+    assert_eq!(notice.to, "easy@example.com");
+    assert!(!notice.text.contains("/verify"));
+    let r = h.code_change("easy2@example.com", &to_new.code()).await;
+    assert_eq!(r.body["user"]["email"], "easy2@example.com", "{}", r.body);
+}
+
+#[tokio::test]
+async fn old_sessions_must_reauthenticate_to_change_the_password() {
+    let mut h = harness_with(|c| c.auth.require_reauthentication = true).await;
+    let session = h.confirmed("reauth@example.com").await;
+    let token = session["access_token"].as_str();
+    let app = h.app.clone();
+    let put = move |body: Value| {
+        let (app, token) = (app.clone(), token.map(str::to_owned));
+        async move { call(&app, Method::PUT, "/auth/v1/user", token.as_deref(), body).await }
+    };
+    // A session that has just signed in needs no code.
+    assert_eq!(put(json!({ "password": "first new password" })).await.status, StatusCode::OK);
+    db().await.execute("update auth.sessions set created_at = now() - interval '25 hours'", &[]).await.unwrap();
+    let r = put(json!({ "password": "second new password" })).await;
+    assert_eq!(r.text("code"), "reauthentication_needed");
+
+    let r = call(&h.app, Method::GET, "/auth/v1/reauthenticate", token, Value::Null).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mail = h.mail().await;
+    assert!(!mail.text.contains("/verify"));
+    let code = mail.code();
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let r = put(json!({ "password": "second new password", "nonce": wrong })).await;
+    assert_eq!(r.text("code"), "reauthentication_not_valid");
+    let attempts = db()
+        .await
+        .query_one("select attempts from auth.one_time_tokens where token_type = 'reauthentication'", &[])
+        .await
+        .unwrap();
+    assert_eq!(attempts.get::<_, i32>(0), 1);
+    let r = put(json!({ "password": "second new password", "nonce": code })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // The code is spent.
+    let r = put(json!({ "password": "third new password", "nonce": code })).await;
+    assert_eq!(r.text("code"), "reauthentication_not_valid");
 }
 
 /// Every writer locks the user's row before any of its sessions or tokens, so
@@ -526,4 +644,87 @@ async fn invitations_and_generated_links() {
     let body = json!({ "type": "recovery", "email": "nobody@example.com" });
     let r = call(&h.app, Method::POST, "/auth/v1/admin/generate_link", admin, body).await;
     assert_eq!(r.text("code"), "user_not_found");
+}
+
+/// A certificate authority of the test's own and a relay certificate under it.
+fn test_pki() -> (String, TlsAcceptor) {
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca = CertificateParams::new(Vec::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca_cert = ca.self_signed(&ca_key).unwrap();
+    let issuer = Issuer::new(ca, ca_key);
+    let key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["localhost".to_owned()]).unwrap().signed_by(&key, &issuer).unwrap();
+    let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.der().clone()], PrivatePkcs8KeyDer::from(key.serialize_der()).into())
+        .unwrap();
+    (ca_cert.pem(), TlsAcceptor::from(Arc::new(config)))
+}
+
+/// A relay that only accepts mail inside TLS.
+async fn tls_relay(acceptor: TlsAcceptor, starttls: bool) -> (u16, mpsc::UnboundedReceiver<Mail>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (sender, inbox) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (acceptor, sender) = (acceptor.clone(), sender.clone());
+            tokio::spawn(async move {
+                let stream = if starttls {
+                    match converse(stream, true, true, &sender).await {
+                        Ok(Some(stream)) => stream,
+                        _ => return,
+                    }
+                } else {
+                    stream
+                };
+                // A client that rejects the certificate fails here.
+                if let Ok(stream) = acceptor.accept(stream).await {
+                    // A broken pipe here shows up as a mail that never arrives.
+                    let _ = converse(stream, !starttls, false, &sender).await;
+                }
+            });
+        }
+    });
+    (port, inbox)
+}
+
+async fn sends_over(mode: SmtpTls, trust_ca: bool, address: &str) -> Option<Mail> {
+    let (ca, acceptor) = test_pki();
+    let (port, mut inbox) = tls_relay(acceptor, mode == SmtpTls::Starttls).await;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), ca).unwrap();
+    let mut config = common::config(DB);
+    config.auth.smtp = Some(SmtpConfig {
+        host: "localhost".into(),
+        port,
+        username: None,
+        password: None,
+        from: "Olimpobase <no-reply@example.com>".into(),
+        tls: mode,
+        ca_file: trust_ca.then(|| file.path().to_owned()),
+    });
+    let app = common::router(DB, "", config).await;
+    let r = call(&app, Method::POST, "/auth/v1/otp", Some(&key("anon")), json!({ "email": address })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    tokio::time::timeout(Duration::from_secs(3), inbox.recv()).await.ok().flatten()
+}
+
+#[tokio::test]
+async fn delivers_over_starttls_and_implicit_tls() {
+    for (mode, address) in [(SmtpTls::Starttls, "starttls@example.com"), (SmtpTls::Implicit, "implicit@example.com")] {
+        let mail = sends_over(mode, true, address).await.unwrap_or_else(|| panic!("no mail over {mode:?}"));
+        assert_eq!(mail.to, address);
+    }
+}
+
+#[tokio::test]
+async fn an_untrusted_relay_certificate_gets_no_mail() {
+    for (mode, address) in [(SmtpTls::Starttls, "bad1@example.com"), (SmtpTls::Implicit, "bad2@example.com")] {
+        assert!(sends_over(mode, false, address).await.is_none(), "{mode:?}");
+    }
 }

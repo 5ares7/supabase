@@ -230,7 +230,7 @@ function Rows({ table, columns }: { table: TableInfo; columns: ColumnInfo[] }) {
       )}
       <div className="bench-foot">
         <span className="grow">
-          {rows.data ? `${count(rows.data.total)} filas` : 'Cargando…'}
+          {rows.data ? `${count(rows.data.total)} ${rows.data.total === 1 ? 'fila' : 'filas'}` : 'Cargando…'}
           {canEdit && '. Doble clic en una celda para editarla: Enter guarda, Escape cancela.'}
         </span>
         <Button disabled={offset === 0} onClick={() => setOffset(offset - PAGE)}>Anteriores</Button>

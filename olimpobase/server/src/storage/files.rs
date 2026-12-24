@@ -3,6 +3,7 @@
 
 use std::{
     io,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -126,20 +127,88 @@ impl Store {
 
     /// Remove temporary files older than `age`.
     pub async fn sweep(&self, age: Duration) -> io::Result<()> {
-        let mut entries = match fs::read_dir(self.tmp()).await {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(err) => return Err(err),
-        };
-        let now = SystemTime::now();
-        while let Some(entry) = entries.next_entry().await? {
-            let modified = entry.metadata().await?.modified()?;
-            if now.duration_since(modified).is_ok_and(|old| old >= age) {
-                fs::remove_file(entry.path()).await?;
+        remove_older(&self.tmp(), age).await
+    }
+
+    /// Versions on disk that have not changed for `age`. Change time, unlike
+    /// modification time, is renewed when a copy links to old contents.
+    pub async fn versions(&self, age: Duration) -> io::Result<Vec<(Uuid, Uuid)>> {
+        let mut found = Vec::new();
+        for shard in entries(&self.root.join("objects")).await? {
+            for entry in entries(&shard.path()).await? {
+                let name = entry.file_name();
+                let Some(version) = name.to_str().and_then(parse_version) else { continue };
+                if unchanged_for(&entry, age).await? {
+                    found.push(version);
+                }
             }
         }
-        Ok(())
+        Ok(found)
     }
+
+    /// Set aside a version that no row refers to. It is deleted only later, so
+    /// pointing the server at the wrong database is recoverable.
+    pub async fn quarantine(&self, object: Uuid, version: Uuid) -> io::Result<()> {
+        fs::create_dir_all(self.quarantined()).await?;
+        let target = self.quarantined().join(format!("{object}.{version}"));
+        match fs::rename(self.path(object, version), target).await {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        }
+    }
+
+    /// Delete what has been in quarantine for `age`.
+    pub async fn purge_quarantine(&self, age: Duration) -> io::Result<()> {
+        remove_older(&self.quarantined(), age).await
+    }
+
+    fn quarantined(&self) -> PathBuf {
+        self.root.join("quarantine")
+    }
+}
+
+fn parse_version(name: &str) -> Option<(Uuid, Uuid)> {
+    let (object, version) = name.split_once('.')?;
+    Some((Uuid::parse_str(object).ok()?, Uuid::parse_str(version).ok()?))
+}
+
+/// The entries of a directory that may not exist yet.
+async fn entries(directory: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    let mut reader = match fs::read_dir(directory).await {
+        Ok(reader) => reader,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut found = Vec::new();
+    while let Some(entry) = reader.next_entry().await? {
+        found.push(entry);
+    }
+    Ok(found)
+}
+
+/// `false` for a file that another task removed meanwhile.
+async fn unchanged_for(entry: &fs::DirEntry, age: Duration) -> io::Result<bool> {
+    let metadata = match entry.metadata().await {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let seconds = u64::try_from(metadata.ctime()).unwrap_or(0);
+    let nanos = u32::try_from(metadata.ctime_nsec()).unwrap_or(0);
+    let changed = SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos);
+    Ok(SystemTime::now().duration_since(changed).is_ok_and(|old| old >= age))
+}
+
+async fn remove_older(directory: &Path, age: Duration) -> io::Result<()> {
+    for entry in entries(directory).await? {
+        if unchanged_for(&entry, age).await? {
+            match fs::remove_file(entry.path()).await {
+                Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A row whose file is gone is reported as absent; anything else is a fault.

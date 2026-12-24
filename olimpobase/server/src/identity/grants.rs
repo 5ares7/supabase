@@ -9,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Svc, begin, body, error::AuthError, links, session, users, validate};
+use super::{Svc, begin, body, error::AuthError, links, password, session, users, validate};
 use crate::AppState;
 
 #[derive(Deserialize)]
@@ -36,7 +36,7 @@ pub async fn token(
 ) -> Result<Json<Value>, AuthError> {
     let input: Grant = body(&bytes)?;
     match query.grant_type.as_deref() {
-        Some("password") => password(&state, &service, &headers, input).await,
+        Some("password") => with_password(&state, &service, &headers, input).await,
         Some("refresh_token") => refresh(&state, input).await,
         Some("pkce") => pkce(&state, &headers, input).await,
         Some("id_token" | "web3") => Err(AuthError::provider_disabled()),
@@ -44,7 +44,7 @@ pub async fn token(
     }
 }
 
-async fn password(
+async fn with_password(
     state: &AppState,
     service: &Svc,
     headers: &HeaderMap,
@@ -81,8 +81,21 @@ async fn password(
     if !user.confirmed {
         return Err(AuthError::email_not_confirmed());
     }
+    // Upgrade an imported hash now, the only time the password is known.
+    let upgrade = match user.password_hash.as_deref() {
+        Some(old) if password::needs_rehash(old) => Some((old.to_owned(), service.hasher.hash(&password).await?)),
+        _ => None,
+    };
     let mut client = state.pool.get().await?;
     let tx = begin(state, &mut client).await?;
+    if let Some((old, new)) = upgrade {
+        // Only over the hash that was verified, never over a newer password.
+        tx.execute(
+            "update auth.users set encrypted_password = $3 where id = $1 and encrypted_password = $2",
+            &[&user.id, &old, &new],
+        )
+        .await?;
+    }
     let session = session::create(state, &tx, user.id, "password", headers).await?;
     tx.commit().await?;
     Ok(Json(session))

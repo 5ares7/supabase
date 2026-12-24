@@ -69,6 +69,10 @@ pub struct AuthConfig {
     /// Skip email confirmation on signup.
     pub autoconfirm: bool,
     pub password_min_length: usize,
+    /// An email change needs the current address to approve it too.
+    pub secure_email_change: bool,
+    /// Password changes on sessions older than a day need an emailed code.
+    pub require_reauthentication: bool,
     /// Allow `signUp` without email or phone (`signInAnonymously`).
     pub anonymous_users: bool,
     /// Requests per minute and IP accepted by credential endpoints.
@@ -83,8 +87,34 @@ pub struct SmtpConfig {
     pub username: Option<String>,
     pub password: Option<String>,
     pub from: String,
-    /// `false` only for a relay on a trusted network.
-    pub tls: bool,
+    pub tls: SmtpTls,
+    /// PEM certificates trusted in addition to the public roots, for a relay
+    /// with a private certificate authority.
+    pub ca_file: Option<PathBuf>,
+}
+
+/// How the connection to the relay is protected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmtpTls {
+    /// Implicit TLS on port 465, mandatory STARTTLS elsewhere.
+    Auto,
+    Starttls,
+    Implicit,
+    /// Plain text, only for a relay on a trusted network.
+    Off,
+}
+
+impl std::str::FromStr for SmtpTls {
+    type Err = ();
+    fn from_str(value: &str) -> Result<Self, ()> {
+        match value {
+            "true" => Ok(Self::Auto),
+            "starttls" => Ok(Self::Starttls),
+            "implicit" => Ok(Self::Implicit),
+            "false" => Ok(Self::Off),
+            _ => Err(()),
+        }
+    }
 }
 
 impl std::fmt::Debug for SmtpConfig {
@@ -163,6 +193,8 @@ impl Config {
                 disable_signup: false,
                 autoconfirm: false,
                 password_min_length: 8,
+                secure_email_change: true,
+                require_reauthentication: false,
                 anonymous_users: false,
                 rate_limit_per_minute: 30,
                 smtp: None,
@@ -216,6 +248,8 @@ impl Config {
                 disable_signup: parsed("OB_DISABLE_SIGNUP", false)?,
                 autoconfirm: parsed("OB_AUTOCONFIRM", false)?,
                 password_min_length: parsed("OB_PASSWORD_MIN_LENGTH", 8)?,
+                secure_email_change: parsed("OB_SECURE_EMAIL_CHANGE", true)?,
+                require_reauthentication: parsed("OB_REQUIRE_REAUTHENTICATION", false)?,
                 anonymous_users: parsed("OB_ANONYMOUS_USERS", false)?,
                 rate_limit_per_minute: parsed("OB_AUTH_RATE_LIMIT_PER_MINUTE", 30)?,
                 smtp: match var("OB_SMTP_HOST") {
@@ -226,7 +260,8 @@ impl Config {
                         username: var("OB_SMTP_USER"),
                         password: var("OB_SMTP_PASSWORD"),
                         from: required("OB_SMTP_FROM")?,
-                        tls: parsed("OB_SMTP_TLS", true)?,
+                        tls: parsed("OB_SMTP_TLS", SmtpTls::Auto)?,
+                        ca_file: var("OB_SMTP_CA_FILE").map(PathBuf::from),
                     }),
                 },
             },

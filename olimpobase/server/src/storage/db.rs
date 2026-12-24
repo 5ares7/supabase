@@ -109,6 +109,18 @@ pub async fn find(state: &AppState, actor: Actor<'_>, bucket: &str, name: &str) 
     row.ok_or_else(|| StorageError::not_found("Object"))
 }
 
+/// Every transaction that puts a file in place holds this, shared, until its
+/// row is committed or rolled back. The orphan collector takes it exclusively,
+/// so it never sees a file whose row is still on its way. Take it before any
+/// key lock: the collector holds no key lock, which rules out deadlocks.
+pub async fn lock_files(tx: &Transaction<'_>) -> Result<(), StorageError> {
+    tx.execute("select pg_advisory_xact_lock_shared(hashtextextended($1, 0))", &[&FILES_LOCK]).await?;
+    Ok(())
+}
+
+/// Object keys always contain a slash, so this cannot collide with one.
+pub const FILES_LOCK: &str = "storage:files";
+
 /// Serialize writers of one key until the transaction ends, so a replaced
 /// version is always known and can be removed.
 pub async fn lock_key(tx: &Transaction<'_>, bucket: &str, name: &str) -> Result<(), StorageError> {

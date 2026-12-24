@@ -50,6 +50,14 @@ errors! {
     email_provider_disabled => UNPROCESSABLE_ENTITY, "email_provider_disabled", "Email delivery is not configured";
     phone_provider_disabled => UNPROCESSABLE_ENTITY, "phone_provider_disabled", "Phone sign in is not supported";
     provider_disabled => BAD_REQUEST, "provider_disabled", "Unsupported provider: provider is not enabled";
+    reauthentication_needed => BAD_REQUEST, "reauthentication_needed", "Password update requires reauthentication";
+    reauthentication_not_valid => UNPROCESSABLE_ENTITY, "reauthentication_not_valid", "Nonce has expired or is invalid";
+    insufficient_aal => UNAUTHORIZED, "insufficient_aal", "AAL2 session is required for this action";
+    mfa_factor_not_found => NOT_FOUND, "mfa_factor_not_found", "Factor not found";
+    mfa_factor_name_conflict => UNPROCESSABLE_ENTITY, "mfa_factor_name_conflict", "A factor with this friendly name already exists";
+    mfa_too_many_factors => UNPROCESSABLE_ENTITY, "too_many_enrolled_mfa_factors", "Maximum number of enrolled factors reached";
+    mfa_challenge_expired => UNPROCESSABLE_ENTITY, "mfa_challenge_expired", "MFA challenge has expired or does not exist";
+    mfa_verification_failed => UNPROCESSABLE_ENTITY, "mfa_verification_failed", "Invalid TOTP code entered";
     anonymous_disabled => UNPROCESSABLE_ENTITY, "anonymous_provider_disabled", "Anonymous sign-ins are disabled";
     bad_code_verifier => BAD_REQUEST, "bad_code_verifier", "Code challenge does not match the code verifier";
     flow_state_not_found => NOT_FOUND, "flow_state_not_found", "Invalid or expired authorization code";

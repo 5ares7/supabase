@@ -1,12 +1,57 @@
 //! Argon2id hashing, kept off the async workers and bounded in parallel.
 //!
 //! The crate defaults are the OWASP baseline (19 MiB, 2 passes, 1 lane).
-//! bcrypt hashes imported from another system are not supported.
+//! bcrypt hashes imported from another system are accepted and replaced with
+//! Argon2id the first time their password is used.
 
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use argon2::{Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier};
 use tokio::sync::{OnceCell, Semaphore};
 
 use super::error::AuthError;
+
+/// Imported hashes choose their own cost, and verifying them costs the server
+/// that much: these bounds keep one sign in from pinning a core for minutes.
+const BCRYPT_COSTS: std::ops::RangeInclusive<u32> = 4..=14;
+const MAX_ARGON2_MEMORY_KIB: u32 = 64 * 1024;
+const MAX_ARGON2_PASSES: u32 = 10;
+const MAX_ARGON2_LANES: u32 = 4;
+
+fn is_bcrypt(hash: &str) -> bool {
+    ["$2a$", "$2b$", "$2x$", "$2y$"].iter().any(|prefix| hash.starts_with(prefix))
+}
+
+/// Whether a password that just matched `hash` should be hashed again.
+pub fn needs_rehash(hash: &str) -> bool {
+    !hash.starts_with("$argon2id$")
+}
+
+/// Accept a hash made elsewhere only if it is one we can verify affordably.
+pub fn check_imported(hash: &str) -> Result<(), AuthError> {
+    let acceptable = if is_bcrypt(hash) {
+        hash.parse::<bcrypt::HashParts>().is_ok_and(|parts| BCRYPT_COSTS.contains(&parts.get_cost()))
+    } else {
+        PasswordHash::new(hash).is_ok_and(|parsed| {
+            matches!(parsed.algorithm.as_str(), "argon2i" | "argon2id")
+                && parsed.hash.is_some()
+                && Params::try_from(&parsed).is_ok_and(|p| {
+                    p.m_cost() <= MAX_ARGON2_MEMORY_KIB
+                        && p.t_cost() <= MAX_ARGON2_PASSES
+                        && p.p_cost() <= MAX_ARGON2_LANES
+                })
+        })
+    };
+    if acceptable { Ok(()) } else { Err(AuthError::validation("Unsupported password_hash")) }
+}
+
+fn matches(password: &str, hash: &str) -> bool {
+    if is_bcrypt(hash) {
+        return bcrypt::verify(password, hash).unwrap_or_else(|err| {
+            tracing::warn!(%err, "stored bcrypt hash is unreadable");
+            false
+        });
+    }
+    PasswordHash::new(hash).is_ok_and(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+}
 
 pub struct Hasher {
     /// Each hash pins 19 MiB and a core; an unbounded burst would exhaust both.
@@ -45,13 +90,8 @@ impl Hasher {
             None => self.dummy.get_or_try_init(|| self.hash("no account uses this password")).await?.clone(),
         };
         let password = password.to_owned();
-        let matches = self
-            .blocking(move || {
-                PasswordHash::new(&hash)
-                    .is_ok_and(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
-            })
-            .await?;
-        Ok(exists && matches)
+        let matched = self.blocking(move || matches(&password, &hash)).await?;
+        Ok(exists && matched)
     }
 }
 
@@ -68,5 +108,24 @@ mod tests {
         assert!(!hasher.verify("wrong", Some(hash)).await.unwrap());
         assert!(!hasher.verify("no account uses this password", None).await.unwrap());
         assert!(!hasher.verify("x", Some("$2a$10$bcrypt".into())).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn verifies_imported_bcrypt_within_bounds() {
+        let hasher = Hasher::new();
+        let hash = bcrypt::hash("imported secret", 4).unwrap();
+        check_imported(&hash).unwrap();
+        assert!(needs_rehash(&hash));
+        assert!(hasher.verify("imported secret", Some(hash.clone())).await.unwrap());
+        assert!(!hasher.verify("imported secreT", Some(hash)).await.unwrap());
+
+        let own = hasher.hash("x").await.unwrap();
+        check_imported(&own).unwrap();
+        assert!(!needs_rehash(&own));
+        let slow = format!("$2b$31${}", "a".repeat(53));
+        let hungry = own.replace("m=19456", "m=4000000");
+        for bad in [slow.as_str(), hungry.as_str(), "plaintext", "$2b$", "$1$salt$hash", "$argon2id$v=19$m=8,t=1,p=1"] {
+            assert!(check_imported(bad).is_err(), "{bad}");
+        }
     }
 }

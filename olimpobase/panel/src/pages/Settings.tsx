@@ -31,7 +31,7 @@ export function SettingsPage() {
                 </dl>
               </section>
             ))}
-            <p className="hint">Olimpobase {String(version)}</p>
+            <p className="hint">Olimpo, sobre Olimpobase {String(version)}</p>
           </>
         )}
       </Ready>

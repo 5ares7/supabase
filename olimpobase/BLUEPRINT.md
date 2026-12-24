@@ -28,7 +28,7 @@ controles de seguridad son obligatorios y qué queda fuera. La operación está 
 | pg_cron, pg_net, pgmq, webhooks | Mismas funciones SQL, ejecutadas por el servidor | `automation/` |
 | Vault | Secretos cifrados consultables desde SQL | `db/migrations/0008_vault.sql` |
 | postgres-meta | API de SQL para administración | `pgapi/`, `db/pgmeta/` |
-| Studio | Panel propio en español | `panel/` |
+| Studio | **Olimpo**, panel propio en español | `panel/` |
 | Logs y Advisors | Registro de peticiones y revisiones de seguridad y rendimiento | `logs.rs`, panel |
 
 **Fuera de alcance**, por ser del servicio en la nube y no de la plataforma: facturación,

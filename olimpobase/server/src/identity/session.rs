@@ -169,6 +169,50 @@ pub async fn refresh(
     Ok(Ok(response(state, tx, user_id, session, next).await?))
 }
 
+/// Raise a session to `aal2` after a second factor, rotating its refresh token
+/// so that the client's copy carries the new level.
+pub async fn elevate(
+    state: &AppState,
+    tx: &Transaction<'_>,
+    user: Uuid,
+    session: Uuid,
+    factor: Uuid,
+) -> Result<Value, AuthError> {
+    let method = json!([{ "method": "totp", "timestamp": unix_now() }]);
+    tx.execute(
+        "update auth.sessions set aal = 'aal2', factor_id = $2, updated_at = now(), \
+         amr = $3::jsonb || coalesce((select jsonb_agg(e) from jsonb_array_elements(amr) e \
+                                     where e->>'method' <> 'totp'), '[]'::jsonb) \
+         where id = $1",
+        &[&session, &factor, &method],
+    )
+    .await?;
+    let parent = tx
+        .query_opt(
+            "update auth.refresh_tokens set revoked = true, revoked_at = clock_timestamp() \
+             where id = (select max(id) from auth.refresh_tokens where session_id = $1 and not revoked) \
+             returning id",
+            &[&session],
+        )
+        .await?
+        .map(|row| row.get(0));
+    let refresh = issue_refresh_token(tx, user, session, parent).await?;
+    response(state, tx, user, session, refresh).await
+}
+
+/// Lower every session that a removed factor had raised.
+pub async fn downgrade(tx: &Transaction<'_>, factor: Uuid) -> Result<(), AuthError> {
+    tx.execute(
+        "update auth.sessions set aal = 'aal1', factor_id = null, updated_at = now(), \
+         amr = coalesce((select jsonb_agg(e) from jsonb_array_elements(amr) e where e->>'method' <> 'totp'), \
+                        '[]'::jsonb) \
+         where factor_id = $1",
+        &[&factor],
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn revoke(tx: &Transaction<'_>, session: Uuid) -> Result<(), AuthError> {
     tx.execute("delete from auth.sessions where id = $1", &[&session]).await?;
     Ok(())

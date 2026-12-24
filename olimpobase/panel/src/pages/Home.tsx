@@ -50,7 +50,7 @@ export function Home() {
     <div className="page">
       <header className="banner">
         <Marble className="marble" />
-        <h1>Olimpobase</h1>
+        <h1>Olimpo</h1>
         <p>{facts.data ? `PostgreSQL ${facts.data.version}, en marcha desde ${when(facts.data.started)}` : 'Su plataforma de datos'}</p>
       </header>
       <Ready of={facts}>

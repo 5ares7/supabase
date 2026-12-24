@@ -2,7 +2,7 @@
 
 Plataforma de datos propia sobre PostgreSQL, escrita en Rust. Un solo servidor ofrece la API de
 datos (REST y GraphQL), usuarios, archivos, tiempo real, funciones TypeScript, automatización y un
-panel web de administración. Habla el mismo protocolo que Supabase: el cliente oficial
+panel web de administración, **Olimpo**. Habla el mismo protocolo que Supabase: el cliente oficial
 `@supabase/supabase-js` funciona sin cambios.
 
 ![Panel](docs/panel.png)
