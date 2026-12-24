@@ -21,7 +21,11 @@ async fn main() -> ExitCode {
         eprintln!("could not parse .env file: {err}");
         return ExitCode::FAILURE;
     }
-    fmt().with_env_filter(EnvFilter::try_from_env("OB_LOG").unwrap_or_else(|_| EnvFilter::new("info"))).init();
+    fmt()
+        .with_env_filter(
+            EnvFilter::try_from_env("OB_LOG").unwrap_or_else(|_| EnvFilter::new("info,tokio_postgres=warn")),
+        )
+        .init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {

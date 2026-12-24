@@ -58,10 +58,14 @@ impl IpRateLimiter {
     }
 }
 
+/// Take one request from the client's quota.
+pub fn check(limiter: &IpRateLimiter, req: &Request) -> Result<(), ApiError> {
+    limiter.limiter.check_key(&limiter.client_ip(req)).map_err(|_| ApiError::RateLimited)
+}
+
 pub async fn middleware(State(limiter): State<IpRateLimiter>, req: Request, next: Next) -> Response {
-    let ip = limiter.client_ip(&req);
-    if limiter.limiter.check_key(&ip).is_err() {
-        let mut res = ApiError::RateLimited.into_response();
+    if let Err(err) = check(&limiter, &req) {
+        let mut res = err.into_response();
         res.headers_mut().insert("retry-after", axum::http::HeaderValue::from_static("1"));
         return res;
     }

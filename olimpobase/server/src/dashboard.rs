@@ -11,7 +11,6 @@ use axum::{
     body::Body,
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
-    middleware,
     response::{IntoResponse, Response},
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -23,7 +22,11 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::{AppState, api, config::DashboardConfig, ratelimit};
+use crate::{
+    AppState, api,
+    config::DashboardConfig,
+    ratelimit::{self, IpRateLimiter},
+};
 
 /// The dashboard uploads files through its own server.
 const MAX_BODY_BYTES: usize = 100 * 1024 * 1024;
@@ -43,19 +46,20 @@ const HOP_BY_HOP: [HeaderName; 7] = [
 struct Proxy {
     client: Client<HttpConnector, Body>,
     config: DashboardConfig,
+    limiter: IpRateLimiter,
 }
 
 pub fn router(state: &AppState) -> Router<AppState> {
     let Some(config) = state.config.dashboard.clone() else {
         return Router::new().fallback(api::not_found);
     };
-    let proxy = Proxy { client: Client::builder(TokioExecutor::new()).build_http(), config };
+    let proxy =
+        Proxy { client: Client::builder(TokioExecutor::new()).build_http(), config, limiter: state.limiter.clone() };
     Router::new().fallback_service(
         Router::new()
             .fallback(forward)
             .layer(DefaultBodyLimit::disable())
             .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
-            .layer(middleware::from_fn_with_state(state.limiter.clone(), ratelimit::middleware))
             .with_state(proxy),
     )
 }
@@ -100,7 +104,12 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
 }
 
 async fn forward(State(proxy): State<Proxy>, mut req: Request) -> Response {
+    // One page loads more than a hundred files, so only failures count towards
+    // the limit. Guessing is stopped by the minimum password length.
     if !authorized(&proxy.config, req.headers()) {
+        if let Err(err) = ratelimit::check(&proxy.limiter, &req) {
+            return err.into_response();
+        }
         let challenge = [(header::WWW_AUTHENTICATE, "Basic realm=\"Olimpobase\", charset=\"UTF-8\"")];
         return (StatusCode::UNAUTHORIZED, challenge).into_response();
     }
