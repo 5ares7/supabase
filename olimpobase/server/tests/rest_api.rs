@@ -1,88 +1,33 @@
 //! End-to-end tests of the REST API against a real Postgres.
 //!
-//! Requires `RB_TEST_ADMIN_URL`: a superuser connection string to a
+//! Requires `OB_TEST_ADMIN_URL`: a superuser connection string to a
 //! maintenance database, e.g.
 //! `host=/tmp port=54329 user=postgres dbname=postgres`
-//! (see `scripts/dev-db.sh`). The tests create and own `rustbase_test`.
+//! (see `scripts/dev-db.sh`). The tests create and own `ob_test_rest`.
 
-use std::{sync::OnceLock, time::Duration};
+mod common;
 
 use axum::{
     Router,
     body::Body,
     http::{HeaderMap, Method, Request, StatusCode},
 };
+use common::SECRET;
 use http_body_util::BodyExt;
-use rustbase::{AppState, auth::mint_token, config::Config, router};
+use olimpobase::{auth::mint_token, config::Config};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-const SECRET: &str = "test-secret-test-secret-test-secret-0123";
-const TEST_DB: &str = "rustbase_test";
-const AUTHENTICATOR_PASSWORD: &str = "test-only-authenticator-password";
+const DB: &str = "ob_test_rest";
 const USER_A: &str = "00000000-0000-4000-8000-00000000000a";
 const USER_B: &str = "00000000-0000-4000-8000-00000000000b";
 
-fn admin_url() -> String {
-    std::env::var("RB_TEST_ADMIN_URL")
-        .expect("RB_TEST_ADMIN_URL must point at a Postgres superuser connection (see scripts/dev-db.sh)")
-}
-
-fn test_db_admin_url() -> String {
-    format!("{} dbname={TEST_DB}", admin_url())
-}
-
-async fn admin_client(url: &str) -> tokio_postgres::Client {
-    let (client, conn) = tokio_postgres::connect(url, tokio_postgres::NoTls).await.expect("admin connection");
-    tokio::spawn(conn);
-    client
-}
-
-/// Create the test database once per test binary, on a dedicated runtime.
-fn prepare_database() {
-    static READY: OnceLock<()> = OnceLock::new();
-    READY.get_or_init(|| {
-        std::thread::spawn(|| {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            rt.block_on(async {
-                let admin = admin_client(&admin_url()).await;
-                admin.batch_execute(&format!("drop database if exists {TEST_DB} with (force)")).await.unwrap();
-                admin.batch_execute(&format!("create database {TEST_DB}")).await.unwrap();
-                let db = admin_client(&test_db_admin_url()).await;
-                db.batch_execute(include_str!("../../db/bootstrap.sql")).await.expect("bootstrap.sql");
-                db.batch_execute(include_str!("fixtures.sql")).await.expect("fixtures.sql");
-                db.batch_execute(&format!("alter role authenticator password '{AUTHENTICATOR_PASSWORD}'"))
-                    .await
-                    .unwrap();
-            });
-        })
-        .join()
-        .expect("database setup failed");
-    });
-}
-
 fn config() -> Config {
-    Config {
-        bind_addr: "127.0.0.1:0".parse().unwrap(),
-        database_url: format!("{} user=authenticator password={AUTHENTICATOR_PASSWORD}", test_db_admin_url()),
-        db_pool_size: 4,
-        db_schema: "public".into(),
-        jwt_secret: SECRET.into(),
-        jwt_audience: None,
-        max_rows: 50,
-        statement_timeout: Duration::from_secs(5),
-        request_timeout: Duration::from_secs(10),
-        body_limit_bytes: 64 * 1024,
-        rate_limit_per_second: 10_000,
-        rate_limit_burst: 10_000,
-        trust_proxy_headers: false,
-        cors_origins: vec![],
-    }
+    Config { max_rows: 50, body_limit_bytes: 64 * 1024, ..common::config(DB) }
 }
 
 async fn app_with(config: Config) -> Router {
-    prepare_database();
-    router(AppState::connect(config).await.expect("app state"))
+    common::router(DB, include_str!("fixtures.sql"), config).await
 }
 
 async fn app() -> Router {
@@ -146,7 +91,7 @@ async fn requests_without_valid_token_are_rejected() {
     let app = app().await;
     let r = call(&app, Method::GET, "/rest/v1/notes", None, None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(r.body["code"], "RB401");
+    assert_eq!(r.body["code"], "OB401");
     let forged = mint_token("another-secret-another-secret-0123456", "service_role", None, 60).unwrap();
     let r = call(&app, Method::GET, "/rest/v1/notes", Some(&forged), None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
@@ -348,7 +293,7 @@ async fn rate_limit_returns_429() {
 #[tokio::test]
 async fn schema_reload_requires_service_role() {
     let app = app().await;
-    let admin = admin_client(&test_db_admin_url()).await;
+    let admin = common::admin_client(&common::admin_url_for(DB)).await;
     admin
         .batch_execute(
             "create table if not exists public.late_table (id int primary key); \

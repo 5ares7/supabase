@@ -4,7 +4,7 @@ Cada error encontrado se registra con su causa raíz, la corrección y la regla 
 
 ## L-001 — `.env` con espacios se ignoraba en silencio
 
-- **Síntoma:** al arrancar, `missing required environment variable RB_DATABASE_URL` aunque la
+- **Síntoma:** al arrancar, `missing required environment variable OB_DATABASE_URL` aunque la
   variable estaba en `.env`.
 - **Causa raíz:** el valor (`host=... port=... user=...`) contenía espacios sin comillas;
   `dotenvy` no pudo parsear el archivo y el código descartaba ese error con `let _ =`.

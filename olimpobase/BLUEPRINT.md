@@ -1,4 +1,4 @@
-# BLUEPRINT — Rustbase
+# BLUEPRINT — Olimpobase
 
 Plataforma backend sobre Postgres escrita en Rust: API REST autogenerada, autenticación con JWT,
 Row Level Security, realtime y storage, empaquetados en **un solo binario**.
@@ -15,7 +15,7 @@ Ofrecer las capacidades centrales de un backend-as-a-service (datos, auth, realt
 
 | Objetivo | Cómo se mide |
 | --- | --- |
-| Un binario en lugar de una docena de servicios | `rustbase serve` levanta todo; solo depende de Postgres (y de un bucket S3 cuando se active storage) |
+| Un binario en lugar de una docena de servicios | `olimpobase serve` levanta todo; solo depende de Postgres (y de un bucket S3 cuando se active storage) |
 | Seguridad por defecto | Ninguna tabla queda expuesta sin `GRANT` explícito; toda petición exige JWT; sin escrituras masivas sin filtro |
 | Rendimiento | El JSON lo arma Postgres (`json_agg`); el servidor no deserializa filas. Objetivo: p99 < 20 ms en lecturas simples con pool caliente |
 | Operación simple | Configuración solo por variables de entorno; arranque idempotente (`db/bootstrap.sql`) |
@@ -52,7 +52,7 @@ Versiones verificadas contra crates.io el 2026-12-16. Fijadas en `server/Cargo.t
 ## 4. Arquitectura
 
 ```
-cliente ──HTTP──▶ rustbase (axum)
+cliente ──HTTP──▶ olimpobase (axum)
                    ├─ request-id · trazas · headers sensibles ocultos
                    ├─ catch-panic · CORS · timeout · límite de cuerpo
                    ├─ rate limit por IP (solo /rest y /admin)
@@ -99,11 +99,11 @@ grant select, insert, update, delete on public.todos to authenticated;
 
 ## 6. API REST
 
-Base: `/rest/v1/{relación}` sobre el esquema `RB_DB_SCHEMA` (por defecto `public`).
+Base: `/rest/v1/{relación}` sobre el esquema `OB_DB_SCHEMA` (por defecto `public`).
 
 | Método | Efecto | Reglas |
 | --- | --- | --- |
-| `GET` | Lee filas | Transacción `READ ONLY`; `limit` acotado por `RB_MAX_ROWS` |
+| `GET` | Lee filas | Transacción `READ ONLY`; `limit` acotado por `OB_MAX_ROWS` |
 | `POST` | Inserta un objeto o un arreglo de objetos | 201; no admite filtros |
 | `PATCH` | Actualiza con un objeto | Exige ≥ 1 filtro |
 | `DELETE` | Borra | Exige ≥ 1 filtro |
@@ -126,18 +126,18 @@ Cabeceras: `Authorization: Bearer <jwt>` o `apikey: <jwt>`; `Prefer: return=mini
 Otras rutas: `GET /health`, `GET /ready` (hace `select 1`), `POST /admin/schema/reload`
 (solo `service_role`).
 
-Formato de error, siempre JSON: `{"code": "...", "message": "..."}`. Códigos propios `RB4xx/RB5xx`;
+Formato de error, siempre JSON: `{"code": "...", "message": "..."}`. Códigos propios `OB4xx/OB5xx`;
 errores de Postgres con su SQLSTATE (`42501`, `23505`, `22P02`, ...).
 
 ## 7. Autenticación
 
-- Toda petición a `/rest` y `/admin` exige un JWT HS256 firmado con `RB_JWT_SECRET` (≥ 32 bytes,
+- Toda petición a `/rest` y `/admin` exige un JWT HS256 firmado con `OB_JWT_SECRET` (≥ 32 bytes,
   validado al arrancar). Sin token → 401.
 - Se valida firma, algoritmo (solo HS256; `alg: none` rechazado), `exp` obligatorio con 30 s de
   margen y, si se configura, `aud`.
 - El claim `role` debe ser exactamente `anon`, `authenticated` o `service_role`. Cualquier otro
   valor (por ejemplo `postgres`) → 401: un token nunca puede elegir un rol arbitrario.
-- `rustbase token --role anon --days 365` emite la llave pública; `--role service_role` la de
+- `olimpobase token --role anon --days 365` emite la llave pública; `--role service_role` la de
   backend. **Fase 2** añade `/auth/v1` (registro, login con Argon2id, refresh tokens rotativos,
   revocación) sin cambiar este contrato.
 
@@ -156,13 +156,13 @@ siguiente petición que reutilice la conexión.
 
 | Control | Valor por defecto | Variable |
 | --- | --- | --- |
-| Rate limit por IP (token bucket) | 50/s, ráfaga 100 → 429 + `Retry-After` | `RB_RATE_LIMIT_PER_SECOND`, `RB_RATE_LIMIT_BURST` |
-| IP real tras proxy | desactivado | `RB_TRUST_PROXY_HEADERS` |
-| Tamaño máximo de cuerpo | 1 MiB → 413 | `RB_BODY_LIMIT_BYTES` |
-| Timeout de petición | 15 s → 504 | `RB_REQUEST_TIMEOUT_MS` |
-| Timeout de sentencia SQL | 8 s → 504 | `RB_STATEMENT_TIMEOUT_MS` |
-| Filas máximas por lectura | 1000 | `RB_MAX_ROWS` |
-| CORS | ningún origen permitido | `RB_CORS_ORIGINS` |
+| Rate limit por IP (token bucket) | 50/s, ráfaga 100 → 429 + `Retry-After` | `OB_RATE_LIMIT_PER_SECOND`, `OB_RATE_LIMIT_BURST` |
+| IP real tras proxy | desactivado | `OB_TRUST_PROXY_HEADERS` |
+| Tamaño máximo de cuerpo | 1 MiB → 413 | `OB_BODY_LIMIT_BYTES` |
+| Timeout de petición | 15 s → 504 | `OB_REQUEST_TIMEOUT_MS` |
+| Timeout de sentencia SQL | 8 s → 504 | `OB_STATEMENT_TIMEOUT_MS` |
+| Filas máximas por lectura | 1000 | `OB_MAX_ROWS` |
+| CORS | ningún origen permitido | `OB_CORS_ORIGINS` |
 | Pánicos | capturados → 500 genérico | — |
 
 Inyección SQL: los identificadores solo llegan al SQL después de validarse contra el catálogo y se
@@ -182,7 +182,7 @@ como parámetros. Los límites `limit`/`offset` se parsean como enteros.
 
 ## 11. Realtime (fase 3)
 
-- Replicación lógica con `pgoutput` sobre una publicación `rustbase_realtime`.
+- Replicación lógica con `pgoutput` sobre una publicación `olimpobase_realtime`.
 - Endpoint `GET /realtime/v1` (WebSocket). El cliente se suscribe a `tabla` + filtro (misma
   gramática que REST).
 - Autorización por evento: antes de entregar un cambio, se comprueba visibilidad ejecutando
@@ -202,7 +202,7 @@ como parámetros. Los límites `limit`/`offset` se parsean como enteros.
 
 ## 13. Observabilidad
 
-- Logs estructurados (`RB_LOG`, sintaxis `EnvFilter`), con `x-request-id` propagado en la
+- Logs estructurados (`OB_LOG`, sintaxis `EnvFilter`), con `x-request-id` propagado en la
   respuesta.
 - `/health` (proceso vivo) y `/ready` (Postgres responde) para orquestadores.
 - Fase 5: métricas Prometheus en un puerto aparte (latencia por ruta, errores por código, uso del
@@ -210,27 +210,27 @@ como parámetros. Los límites `limit`/`offset` se parsean como enteros.
 
 ## 14. Despliegue
 
-- Binario: `cargo build --release` → `target/release/rustbase`.
+- Binario: `cargo build --release` → `target/release/olimpobase`.
 - Pasos de despliegue: aplicar `db/bootstrap.sql` y las migraciones de la aplicación como
-  superusuario, fijar la contraseña de `authenticator`, arrancar `rustbase serve`, llamar a
+  superusuario, fijar la contraseña de `authenticator`, arrancar `olimpobase serve`, llamar a
   `POST /admin/schema/reload` tras cada migración.
-- Detrás de un proxy TLS (Caddy, nginx). Rustbase escucha en `127.0.0.1` por defecto.
+- Detrás de un proxy TLS (Caddy, nginx). Olimpobase escucha en `127.0.0.1` por defecto.
 - Fase 5: imagen de contenedor `distroless`, usuario no root.
 
 ## 15. Orden de construcción
 
 Cada paso cabe en una sesión, tiene criterio en forma *CUANDO … EL SISTEMA DEBE …* y un comando
-que sale con código 0. `RB_TEST_ADMIN_URL` viene de `scripts/dev-db.sh start`.
+que sale con código 0. `OB_TEST_ADMIN_URL` viene de `scripts/dev-db.sh start`.
 
 | # | Paso | Criterio de aceptación | Verificación | Estado |
 | --- | --- | --- | --- | --- |
-| 1 | Workspace, configuración y errores | CUANDO falta `RB_JWT_SECRET` o mide < 32 bytes EL SISTEMA DEBE negarse a arrancar | `cargo build` | ✅ |
+| 1 | Workspace, configuración y errores | CUANDO falta `OB_JWT_SECRET` o mide < 32 bytes EL SISTEMA DEBE negarse a arrancar | `cargo build` | ✅ |
 | 2 | Bootstrap de roles y helpers `auth.*` | CUANDO se aplica dos veces EL SISTEMA DEBE terminar sin error | `psql -v ON_ERROR_STOP=1 -f db/bootstrap.sql` (dos veces) | ✅ |
 | 3 | JWT → rol | CUANDO llega un token con `role=postgres`, `alg=none`, expirado o de otra firma EL SISTEMA DEBE responder 401 | `cargo test --lib auth` | ✅ |
 | 4 | Cache de esquema y traductor de query | CUANDO un filtro trae una columna inexistente o un valor con `';drop` EL SISTEMA DEBE rechazarla o pasarlo como parámetro | `cargo test --lib query` | ✅ |
 | 5 | Lecturas, inserciones, updates y deletes | CUANDO el usuario B consulta filas de A EL SISTEMA DEBE devolver `[]`, y CUANDO `PATCH`/`DELETE` no traen filtro EL SISTEMA DEBE responder 400 | `cargo test --test rest_api` | ✅ |
 | 6 | Protección de endpoints | CUANDO se supera la ráfaga EL SISTEMA DEBE responder 429; CUANDO el cuerpo supera el límite, 413 | `cargo test --test rest_api rate_limit oversized` | ✅ |
-| 7 | CI | CUANDO se abre un PR que toca `rustbase/` EL SISTEMA DEBE correr fmt, clippy y tests contra Postgres | workflow `rustbase` en verde | ✅ |
+| 7 | CI | CUANDO se abre un PR que toca `olimpobase/` EL SISTEMA DEBE correr fmt, clippy y tests contra Postgres | workflow `olimpobase` en verde | ✅ |
 | 8 | RPC `POST /rest/v1/rpc/{fn}` | CUANDO se llama una función sin `EXECUTE` para el rol EL SISTEMA DEBE responder 403 | `cargo test --test rpc` | ⏳ |
 | 9 | Auth: registro y login | CUANDO un usuario se registra y hace login EL SISTEMA DEBE emitir un JWT `authenticated` con `sub` = id del usuario; contraseñas con Argon2id | `cargo test --test auth_api` | ⏳ |
 | 10 | Auth: refresh y revocación | CUANDO se reutiliza un refresh token ya rotado EL SISTEMA DEBE revocar toda la familia | `cargo test --test auth_refresh` | ⏳ |

@@ -28,3 +28,37 @@ pub async fn begin<'a>(
     .await?;
     Ok(tx)
 }
+
+/// Internal roles the server may assume. Never selectable from a token.
+#[derive(Clone, Copy, Debug)]
+pub enum ServiceRole {
+    Auth,
+    Storage,
+    Realtime,
+}
+
+impl ServiceRole {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Auth => "supabase_auth_admin",
+            Self::Storage => "supabase_storage_admin",
+            Self::Realtime => "supabase_realtime_admin",
+        }
+    }
+}
+
+/// Transaction for the platform's own bookkeeping (users, buckets, ...).
+pub async fn begin_service<'a>(
+    client: &'a mut Object,
+    role: ServiceRole,
+    statement_timeout: Duration,
+) -> Result<Transaction<'a>, ApiError> {
+    let tx = client.build_transaction().start().await?;
+    let timeout = format!("{}ms", statement_timeout.as_millis());
+    tx.execute(
+        "select set_config('role', $1, true), set_config('statement_timeout', $2, true)",
+        &[&role.name(), &timeout],
+    )
+    .await?;
+    Ok(tx)
+}

@@ -1,21 +1,21 @@
-name: rustbase
+name: olimpobase
 
 on:
   pull_request:
     paths:
-      - 'rustbase/**'
-      - '.github/workflows/rustbase.yml'
+      - 'olimpobase/**'
+      - '.github/workflows/olimpobase.yml'
   push:
     branches: [master]
     paths:
-      - 'rustbase/**'
-      - '.github/workflows/rustbase.yml'
+      - 'olimpobase/**'
+      - '.github/workflows/olimpobase.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: rustbase-${{ github.ref }}
+  group: olimpobase-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: rustbase
+        working-directory: olimpobase
     services:
       postgres:
         image: postgres:16
@@ -39,12 +39,12 @@ jobs:
           --health-retries 10
     env:
       CARGO_TERM_COLOR: always
-      RB_TEST_ADMIN_URL: host=127.0.0.1 port=5432 user=postgres password=ci-only-password dbname=postgres
+      OB_TEST_ADMIN_URL: host=127.0.0.1 port=5432 user=postgres password=ci-only-password dbname=postgres
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
         with:
           sparse-checkout: |
-            rustbase
+            olimpobase
             .github
       - name: Install Rust
         run: |

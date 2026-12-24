@@ -1,23 +1,33 @@
 use std::{net::SocketAddr, process::ExitCode};
 
-use rustbase::{AppState, auth, config::Config, router};
+use olimpobase::{AppState, auth, config::Config, migrate, realtime, router};
 use tracing_subscriber::{EnvFilter, fmt};
 
 const USAGE: &str = "\
 usage:
-  rustbase [serve]                                   start the API server
-  rustbase token --role <anon|authenticated|service_role> [--sub <id>] [--days <n>]
-                                                     mint a signed JWT (reads RB_JWT_SECRET)";
+  olimpobase [serve]       start the server
+  olimpobase migrate       apply pending database migrations (reads OB_ADMIN_DATABASE_URL)
+  olimpobase healthcheck   exit 0 when the local server is ready
+  olimpobase token --role <anon|authenticated|service_role> [--sub <id>] [--days <n>]
+                           mint a signed JWT (reads OB_JWT_SECRET)";
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // A missing .env file is fine: production reads the real environment.
-    let _ = dotenvy::dotenv();
-    fmt().with_env_filter(EnvFilter::try_from_env("RB_LOG").unwrap_or_else(|_| EnvFilter::new("info"))).init();
+    // A missing .env file is fine: production reads the real environment. A
+    // malformed one is not, because its variables would be silently ignored.
+    if let Err(err) = dotenvy::dotenv()
+        && !err.not_found()
+    {
+        eprintln!("could not parse .env file: {err}");
+        return ExitCode::FAILURE;
+    }
+    fmt().with_env_filter(EnvFilter::try_from_env("OB_LOG").unwrap_or_else(|_| EnvFilter::new("info"))).init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None | Some("serve") => serve().await,
+        Some("migrate") => run_migrations().await,
+        Some("healthcheck") => healthcheck().await,
         Some("token") => token(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
@@ -43,6 +53,7 @@ async fn serve() -> ExitCode {
         }
     };
     state.limiter.spawn_cleanup();
+    realtime::spawn(&state);
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(err) => {
@@ -50,13 +61,46 @@ async fn serve() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    tracing::info!(%addr, "rustbase listening");
+    tracing::info!(%addr, "olimpobase listening");
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
     if let Err(err) = axum::serve(listener, app).with_graceful_shutdown(shutdown()).await {
         tracing::error!(%err, "server error");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+async fn run_migrations() -> ExitCode {
+    let Ok(url) = std::env::var("OB_ADMIN_DATABASE_URL") else {
+        eprintln!("OB_ADMIN_DATABASE_URL must be set to a superuser connection string");
+        return ExitCode::FAILURE;
+    };
+    match migrate::run(&url).await {
+        Ok(applied) if applied.is_empty() => println!("database is up to date"),
+        Ok(applied) => applied.iter().for_each(|name| println!("applied {name}")),
+        Err(err) => {
+            tracing::error!(%err, detail = ?std::error::Error::source(&err), "migration failed");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Minimal HTTP probe so containers and systemd need no extra tools.
+async fn healthcheck() -> ExitCode {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let port = std::env::var("OB_BIND_ADDR").ok().and_then(|a| a.parse::<SocketAddr>().ok()).map_or(8080, |a| a.port());
+    let probe = async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        stream.write_all(b"GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await?;
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await?;
+        std::io::Result::Ok(reply.starts_with("HTTP/1.1 200"))
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(5), probe).await {
+        Ok(Ok(true)) => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
 }
 
 async fn shutdown() {
@@ -93,10 +137,10 @@ fn token(args: &[String]) -> ExitCode {
         }
     }
     let Some(role) = role else { return usage_error() };
-    let secret = match std::env::var("RB_JWT_SECRET") {
-        Ok(s) if s.len() >= rustbase::config::MIN_JWT_SECRET_LEN => s,
+    let secret = match std::env::var("OB_JWT_SECRET") {
+        Ok(s) if s.len() >= olimpobase::config::MIN_JWT_SECRET_LEN => s,
         _ => {
-            eprintln!("RB_JWT_SECRET must be set and at least {} bytes", rustbase::config::MIN_JWT_SECRET_LEN);
+            eprintln!("OB_JWT_SECRET must be set and at least {} bytes", olimpobase::config::MIN_JWT_SECRET_LEN);
             return ExitCode::FAILURE;
         }
     };

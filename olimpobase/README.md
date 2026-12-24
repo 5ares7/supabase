@@ -1,4 +1,4 @@
-# Rustbase
+# Olimpobase
 
 Backend sobre Postgres escrito en Rust: API REST autogenerada con JWT y Row Level Security, en un
 solo binario.

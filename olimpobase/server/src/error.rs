@@ -18,7 +18,7 @@ pub enum ConfigError {
     Missing(&'static str),
     #[error("invalid value for environment variable {0}")]
     Invalid(&'static str),
-    #[error("RB_JWT_SECRET must be at least {} bytes", crate::config::MIN_JWT_SECRET_LEN)]
+    #[error("OB_JWT_SECRET must be at least {} bytes", crate::config::MIN_JWT_SECRET_LEN)]
     WeakSecret,
 }
 
@@ -64,15 +64,15 @@ impl ApiError {
 
     fn code(&self) -> String {
         match self {
-            Self::BadRequest(_) => "RB400".into(),
-            Self::Unauthorized(_) => "RB401".into(),
-            Self::Forbidden => "RB403".into(),
-            Self::NotFound(_) => "RB404".into(),
-            Self::Conflict(_) => "RB409".into(),
-            Self::RateLimited => "RB429".into(),
-            Self::Timeout => "RB504".into(),
-            Self::Unavailable => "RB503".into(),
-            Self::Internal => "RB500".into(),
+            Self::BadRequest(_) => "OB400".into(),
+            Self::Unauthorized(_) => "OB401".into(),
+            Self::Forbidden => "OB403".into(),
+            Self::NotFound(_) => "OB404".into(),
+            Self::Conflict(_) => "OB409".into(),
+            Self::RateLimited => "OB429".into(),
+            Self::Timeout => "OB504".into(),
+            Self::Unavailable => "OB503".into(),
+            Self::Internal => "OB500".into(),
             Self::Database { code, .. } => code.clone(),
         }
     }

@@ -25,9 +25,15 @@ pub struct AuthContext {
     pub role: &'static str,
     /// Verified claims, serialized as JSON for `request.jwt.claims`.
     pub claims_json: String,
+    /// The same claims, parsed.
+    pub claims: Map<String, Value>,
 }
 
 impl AuthContext {
+    pub fn claim(&self, name: &str) -> Option<&str> {
+        self.claims.get(name).and_then(Value::as_str)
+    }
+
     pub fn is_service(&self) -> bool {
         self.role == ROLE_SERVICE
     }
@@ -52,6 +58,11 @@ impl JwtVerifier {
 
     pub fn authenticate(&self, headers: &HeaderMap) -> Result<AuthContext, ApiError> {
         let token = bearer_token(headers)?.ok_or(ApiError::Unauthorized("missing API key or bearer token"))?;
+        self.verify(token)
+    }
+
+    /// Verify a raw token, e.g. one received over a WebSocket.
+    pub fn verify(&self, token: &str) -> Result<AuthContext, ApiError> {
         let data = jsonwebtoken::decode::<Map<String, Value>>(token, &self.key, &self.validation).map_err(|err| {
             tracing::debug!(error = %err, "rejected JWT");
             ApiError::Unauthorized("invalid or expired token")
@@ -63,7 +74,7 @@ impl JwtVerifier {
             .find(|r| *r == claimed)
             .ok_or(ApiError::Unauthorized("token role is not allowed"))?;
         let claims_json = serde_json::to_string(&data.claims).map_err(|_| ApiError::Internal)?;
-        Ok(AuthContext { role, claims_json })
+        Ok(AuthContext { role, claims_json, claims: data.claims })
     }
 }
 
@@ -92,13 +103,18 @@ pub fn mint_token(secret: &str, role: &str, sub: Option<&str>, ttl_secs: u64) ->
     claims.insert("role".into(), role.into());
     claims.insert("iat".into(), now.into());
     claims.insert("exp".into(), (now + ttl_secs).into());
-    claims.insert("iss".into(), "rustbase".into());
+    claims.insert("iss".into(), "olimpobase".into());
     if let Some(sub) = sub {
         claims.insert("sub".into(), sub.into());
     }
+    sign_claims(secret, &claims)
+}
+
+/// Sign an arbitrary claim set with HS256.
+pub fn sign_claims(secret: &str, claims: &Map<String, Value>) -> Result<String, String> {
     jsonwebtoken::encode(
         &Header::new(Algorithm::HS256),
-        &claims,
+        claims,
         &EncodingKey::from_secret(secret.as_bytes()).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())

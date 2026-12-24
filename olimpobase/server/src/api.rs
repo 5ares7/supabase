@@ -3,11 +3,12 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use axum::{
-    Json,
+    Json, Router,
     body::Bytes,
     extract::{Path, RawQuery, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
+    routing::{get, post},
 };
 use serde_json::{Value, json};
 use tokio_postgres::types::ToSql;
@@ -57,6 +58,12 @@ fn bind(params: &[Param]) -> Vec<&(dyn ToSql + Sync)> {
 fn content_range(offset: i64, returned: i64, total: Option<i64>) -> String {
     let range = if returned == 0 { "*".to_owned() } else { format!("{}-{}", offset, offset + returned - 1) };
     format!("{range}/{}", total.map_or_else(|| "*".to_owned(), |t| t.to_string()))
+}
+
+pub fn router(_state: &AppState) -> Router<AppState> {
+    Router::new()
+        .route("/rest/v1/{relation}", get(read).post(insert).patch(update).delete(delete))
+        .route("/admin/schema/reload", post(reload_schema))
 }
 
 pub async fn read(

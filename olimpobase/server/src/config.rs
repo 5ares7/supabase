@@ -1,0 +1,239 @@
+//! Runtime configuration, loaded from environment variables.
+//!
+//! Secrets (database password, JWT secret) are only ever read from the
+//! environment or a local `.env` file that is excluded from version control.
+
+use std::{net::SocketAddr, path::PathBuf, time::Duration};
+
+use crate::error::ConfigError;
+
+/// Minimum accepted length, in bytes, for the HS256 signing secret.
+pub const MIN_JWT_SECRET_LEN: usize = 32;
+
+#[derive(Clone)]
+pub struct Config {
+    pub bind_addr: SocketAddr,
+    pub database_url: String,
+    pub db_pool_size: usize,
+    /// Postgres schema exposed through the REST API.
+    pub db_schema: String,
+    pub jwt_secret: String,
+    /// Expected `aud` claim. When `None`, the audience is not checked.
+    pub jwt_audience: Option<String>,
+    /// Hard upper bound on rows returned by a single read.
+    pub max_rows: i64,
+    pub statement_timeout: Duration,
+    pub request_timeout: Duration,
+    pub body_limit_bytes: usize,
+    pub rate_limit_per_second: u32,
+    pub rate_limit_burst: u32,
+    /// Read the client IP from the last `X-Forwarded-For` entry, which is the one
+    /// appended by the trusted reverse proxy. Only enable behind such a proxy.
+    pub trust_proxy_headers: bool,
+    /// Allowed CORS origins. Empty means no cross-origin access.
+    pub cors_origins: Vec<String>,
+    /// Superuser connection. Used by `migrate` and, when
+    /// `sql_api_enabled` is set, by the `/pg` endpoint.
+    pub admin_database_url: Option<String>,
+    /// Expose `/pg/query` (arbitrary SQL for the dashboard, `service_role` only).
+    pub sql_api_enabled: bool,
+    /// Public base URL of this server, without trailing slash.
+    pub external_url: String,
+    pub auth: AuthConfig,
+    pub storage: StorageConfig,
+    pub realtime: RealtimeConfig,
+}
+
+#[derive(Clone, Debug)]
+pub struct AuthConfig {
+    /// Default redirect target after email verification.
+    pub site_url: String,
+    /// Extra redirect targets accepted from clients. `*` is allowed as a suffix.
+    pub redirect_allow_list: Vec<String>,
+    pub access_token_ttl: Duration,
+    pub refresh_token_ttl: Duration,
+    pub disable_signup: bool,
+    /// Skip email confirmation on signup.
+    pub autoconfirm: bool,
+    pub password_min_length: usize,
+    /// Requests per minute and IP accepted by credential endpoints.
+    pub rate_limit_per_minute: u32,
+    pub smtp: Option<SmtpConfig>,
+}
+
+#[derive(Clone)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub from: String,
+    /// `false` only for a relay on a trusted network.
+    pub tls: bool,
+}
+
+impl std::fmt::Debug for SmtpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmtpConfig").field("host", &self.host).field("port", &self.port).finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct StorageConfig {
+    /// Directory that holds object contents.
+    pub root: PathBuf,
+    /// Upper bound for a single object, on top of per-bucket limits.
+    pub max_object_bytes: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct RealtimeConfig {
+    /// Stream table changes. Needs `wal_level = logical`.
+    pub postgres_changes: bool,
+    pub poll_interval: Duration,
+    pub max_connections: usize,
+    pub max_channels_per_connection: usize,
+}
+
+fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn required(name: &'static str) -> Result<String, ConfigError> {
+    var(name).ok_or(ConfigError::Missing(name))
+}
+
+fn parsed<T: std::str::FromStr>(name: &'static str, default: T) -> Result<T, ConfigError> {
+    match var(name) {
+        None => Ok(default),
+        Some(raw) => raw.parse().map_err(|_| ConfigError::Invalid(name)),
+    }
+}
+
+fn list(name: &str) -> Vec<String> {
+    var(name).map(|v| v.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect()).unwrap_or_default()
+}
+
+fn url(name: &str, default: &str) -> String {
+    var(name).unwrap_or_else(|| default.into()).trim_end_matches('/').to_owned()
+}
+
+impl Config {
+    /// Defaults for tests and embedding; every limit matches `from_env`.
+    pub fn with_defaults(database_url: String, jwt_secret: String) -> Self {
+        Self {
+            bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            database_url,
+            db_pool_size: 8,
+            db_schema: "public".into(),
+            jwt_secret,
+            jwt_audience: None,
+            max_rows: 1000,
+            statement_timeout: Duration::from_secs(8),
+            request_timeout: Duration::from_secs(15),
+            body_limit_bytes: 1024 * 1024,
+            rate_limit_per_second: 50,
+            rate_limit_burst: 100,
+            trust_proxy_headers: false,
+            cors_origins: vec![],
+            admin_database_url: None,
+            sql_api_enabled: false,
+            external_url: "http://127.0.0.1:8080".into(),
+            auth: AuthConfig {
+                site_url: "http://127.0.0.1:3000".into(),
+                redirect_allow_list: vec![],
+                access_token_ttl: Duration::from_secs(3600),
+                refresh_token_ttl: Duration::from_secs(30 * 86_400),
+                disable_signup: false,
+                autoconfirm: false,
+                password_min_length: 8,
+                rate_limit_per_minute: 30,
+                smtp: None,
+            },
+            storage: StorageConfig { root: "./data/storage".into(), max_object_bytes: 50 * 1024 * 1024 },
+            realtime: RealtimeConfig {
+                postgres_changes: true,
+                poll_interval: Duration::from_millis(200),
+                max_connections: 1000,
+                max_channels_per_connection: 100,
+            },
+        }
+    }
+
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let config = Self {
+            bind_addr: parsed("OB_BIND_ADDR", SocketAddr::from(([127, 0, 0, 1], 8080)))?,
+            database_url: required("OB_DATABASE_URL")?,
+            db_pool_size: parsed("OB_DB_POOL_SIZE", 16)?,
+            db_schema: var("OB_DB_SCHEMA").unwrap_or_else(|| "public".into()),
+            jwt_secret: required("OB_JWT_SECRET")?,
+            jwt_audience: var("OB_JWT_AUDIENCE"),
+            max_rows: parsed("OB_MAX_ROWS", 1000)?,
+            statement_timeout: Duration::from_millis(parsed("OB_STATEMENT_TIMEOUT_MS", 8000)?),
+            request_timeout: Duration::from_millis(parsed("OB_REQUEST_TIMEOUT_MS", 15000)?),
+            body_limit_bytes: parsed("OB_BODY_LIMIT_BYTES", 1024 * 1024)?,
+            rate_limit_per_second: parsed("OB_RATE_LIMIT_PER_SECOND", 50)?,
+            rate_limit_burst: parsed("OB_RATE_LIMIT_BURST", 100)?,
+            trust_proxy_headers: parsed("OB_TRUST_PROXY_HEADERS", false)?,
+            cors_origins: list("OB_CORS_ORIGINS"),
+            admin_database_url: var("OB_ADMIN_DATABASE_URL"),
+            sql_api_enabled: parsed("OB_SQL_API_ENABLED", false)?,
+            external_url: url("OB_EXTERNAL_URL", "http://127.0.0.1:8080"),
+            auth: AuthConfig {
+                site_url: url("OB_SITE_URL", "http://127.0.0.1:3000"),
+                redirect_allow_list: list("OB_REDIRECT_URLS"),
+                access_token_ttl: Duration::from_secs(parsed("OB_ACCESS_TOKEN_TTL_SECS", 3600)?),
+                refresh_token_ttl: Duration::from_secs(parsed("OB_REFRESH_TOKEN_TTL_SECS", 30 * 86_400)?),
+                disable_signup: parsed("OB_DISABLE_SIGNUP", false)?,
+                autoconfirm: parsed("OB_AUTOCONFIRM", false)?,
+                password_min_length: parsed("OB_PASSWORD_MIN_LENGTH", 8)?,
+                rate_limit_per_minute: parsed("OB_AUTH_RATE_LIMIT_PER_MINUTE", 30)?,
+                smtp: match var("OB_SMTP_HOST") {
+                    None => None,
+                    Some(host) => Some(SmtpConfig {
+                        host,
+                        port: parsed("OB_SMTP_PORT", 587)?,
+                        username: var("OB_SMTP_USER"),
+                        password: var("OB_SMTP_PASSWORD"),
+                        from: required("OB_SMTP_FROM")?,
+                        tls: parsed("OB_SMTP_TLS", true)?,
+                    }),
+                },
+            },
+            storage: StorageConfig {
+                root: var("OB_STORAGE_DIR").unwrap_or_else(|| "./data/storage".into()).into(),
+                max_object_bytes: parsed("OB_STORAGE_MAX_OBJECT_BYTES", 50 * 1024 * 1024)?,
+            },
+            realtime: RealtimeConfig {
+                postgres_changes: parsed("OB_REALTIME_POSTGRES_CHANGES", true)?,
+                poll_interval: Duration::from_millis(parsed("OB_REALTIME_POLL_MS", 200)?),
+                max_connections: parsed("OB_REALTIME_MAX_CONNECTIONS", 1000)?,
+                max_channels_per_connection: parsed("OB_REALTIME_MAX_CHANNELS", 100)?,
+            },
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.jwt_secret.len() < MIN_JWT_SECRET_LEN {
+            return Err(ConfigError::WeakSecret);
+        }
+        if self.max_rows < 1 {
+            return Err(ConfigError::Invalid("OB_MAX_ROWS"));
+        }
+        if self.rate_limit_per_second == 0 || self.rate_limit_burst == 0 {
+            return Err(ConfigError::Invalid("OB_RATE_LIMIT_PER_SECOND"));
+        }
+        if self.auth.rate_limit_per_minute == 0 {
+            return Err(ConfigError::Invalid("OB_AUTH_RATE_LIMIT_PER_MINUTE"));
+        }
+        if self.sql_api_enabled && self.admin_database_url.is_none() {
+            return Err(ConfigError::Missing("OB_ADMIN_DATABASE_URL"));
+        }
+        if !crate::sql::is_plain_identifier(&self.db_schema) {
+            return Err(ConfigError::Invalid("OB_DB_SCHEMA"));
+        }
+        Ok(())
+    }
+}
