@@ -271,7 +271,8 @@ impl Config {
         if self.sql_api_enabled && self.admin_database_url.is_none() {
             return Err(ConfigError::Missing("OB_ADMIN_DATABASE_URL"));
         }
-        if !crate::sql::is_plain_identifier(&self.db_schema) {
+        let schemas = crate::schema::schema_list(&self.db_schema);
+        if schemas.is_empty() || !schemas.iter().all(|s| crate::sql::is_plain_identifier(s)) {
             return Err(ConfigError::Invalid("OB_DB_SCHEMA"));
         }
         Ok(())

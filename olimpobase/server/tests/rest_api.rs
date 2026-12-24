@@ -48,6 +48,11 @@ async fn call(app: &Router, method: Method, uri: &str, token: Option<&str>, body
     call_with(app, method, uri, token, body, &[]).await
 }
 
+/// A write that asks for the affected rows, as `.select()` does in the client.
+async fn write(app: &Router, method: Method, uri: &str, token: &str, body: Option<Value>) -> Reply {
+    call_with(app, method, uri, Some(token), body, &[("prefer", "return=representation")]).await
+}
+
 async fn call_with(
     app: &Router,
     method: Method,
@@ -91,7 +96,7 @@ async fn requests_without_valid_token_are_rejected() {
     let app = app().await;
     let r = call(&app, Method::GET, "/rest/v1/notes", None, None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(r.body["code"], "OB401");
+    assert_eq!(r.body["code"], "PGRST301");
     let forged = mint_token("another-secret-another-secret-0123456", "service_role", None, 60).unwrap();
     let r = call(&app, Method::GET, "/rest/v1/notes", Some(&forged), None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
@@ -119,11 +124,11 @@ async fn row_level_security_isolates_users() {
     let a = token("authenticated", Some(USER_A));
     let b = token("authenticated", Some(USER_B));
 
-    let r = call(
+    let r = write(
         &app,
         Method::POST,
         "/rest/v1/todos?select=title,owner,done",
-        Some(&a),
+        &a,
         Some(json!([{ "title": "a-rls-1" }, { "title": "a-rls-2" }])),
     )
     .await;
@@ -135,30 +140,29 @@ async fn row_level_security_isolates_users() {
     // B cannot see, update or delete A's rows.
     let r = call(&app, Method::GET, "/rest/v1/todos?title=like.a-rls-*", Some(&b), None).await;
     assert_eq!(r.body, json!([]));
-    let r = call(&app, Method::PATCH, "/rest/v1/todos?title=eq.a-rls-1", Some(&b), Some(json!({ "done": true }))).await;
+    let r = write(&app, Method::PATCH, "/rest/v1/todos?title=eq.a-rls-1", &b, Some(json!({ "done": true }))).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body, json!([]));
-    let r = call(&app, Method::DELETE, "/rest/v1/todos?title=eq.a-rls-1", Some(&b), None).await;
+    let r = write(&app, Method::DELETE, "/rest/v1/todos?title=eq.a-rls-1", &b, None).await;
     assert_eq!(r.body, json!([]));
 
     // B cannot insert rows owned by A.
-    let r =
-        call(&app, Method::POST, "/rest/v1/todos", Some(&b), Some(json!({ "title": "spoof", "owner": USER_A }))).await;
+    let r = write(&app, Method::POST, "/rest/v1/todos", &b, Some(json!({ "title": "spoof", "owner": USER_A }))).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{:?}", r.body);
 
     // A sees and modifies its own rows.
     let r = call(&app, Method::GET, "/rest/v1/todos?title=like.a-rls-*&order=title", Some(&a), None).await;
     assert_eq!(r.body.as_array().unwrap().len(), 2);
-    let r = call(
+    let r = write(
         &app,
         Method::PATCH,
         "/rest/v1/todos?title=eq.a-rls-1&select=title,done",
-        Some(&a),
+        &a,
         Some(json!({ "done": true })),
     )
     .await;
     assert_eq!(r.body, json!([{ "title": "a-rls-1", "done": true }]));
-    let r = call(&app, Method::DELETE, "/rest/v1/todos?title=eq.a-rls-2&select=title", Some(&a), None).await;
+    let r = write(&app, Method::DELETE, "/rest/v1/todos?title=eq.a-rls-2&select=title", &a, None).await;
     assert_eq!(r.body, json!([{ "title": "a-rls-2" }]));
 
     // service_role bypasses RLS.
@@ -185,7 +189,7 @@ async fn filters_ordering_pagination_and_count() {
         &[("prefer", "count=exact")],
     )
     .await;
-    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
     assert_eq!(r.body, json!([{ "priority": 6 }, { "priority": 4 }]));
     assert_eq!(r.headers["content-range"], "1-2/4");
 
@@ -247,21 +251,13 @@ async fn invalid_input_is_rejected_safely() {
 }
 
 #[tokio::test]
-async fn return_minimal_skips_body() {
+async fn minimal_is_the_default_and_skips_the_body() {
     let app = app().await;
     let t = token("authenticated", Some(USER_B));
-    let r = call_with(
-        &app,
-        Method::POST,
-        "/rest/v1/todos",
-        Some(&t),
-        Some(json!({ "title": "minimal" })),
-        &[("prefer", "return=minimal")],
-    )
-    .await;
+    let r = call_with(&app, Method::POST, "/rest/v1/todos", Some(&t), Some(json!({ "title": "minimal" })), &[]).await;
     assert_eq!(r.status, StatusCode::CREATED);
     assert_eq!(r.body, Value::Null);
-    assert_eq!(r.headers["content-range"], "0-0/*");
+    assert_eq!(r.headers["content-range"], "*/*");
 }
 
 #[tokio::test]

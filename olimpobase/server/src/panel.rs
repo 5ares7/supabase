@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tower::ServiceExt;
 
-use crate::{AppState, api, auth::mint_token, config::PanelConfig, error::ApiError, functions, ratelimit};
+use crate::{AppState, auth::mint_token, config::PanelConfig, error::ApiError, functions, ratelimit};
 
 const COOKIE: &str = "olimpo_session";
 const SESSION: Duration = Duration::from_secs(12 * 3600);
@@ -60,7 +60,7 @@ pub fn router(state: &AppState, services: Router<AppState>) -> Router<AppState> 
         .route("/panel/", get(|| page("")))
         .route("/panel/{*path}", get(|Path(path): Path<String>| async move { page(&path).await }))
         .route("/panel/api/login", post(login))
-        .route("/panel/api/{*path}", any(api::not_found))
+        .route("/panel/api/{*path}", any(crate::rest::not_found))
         .merge(private)
         .with_state(panel)
 }

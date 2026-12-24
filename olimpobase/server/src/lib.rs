@@ -5,20 +5,20 @@
 //! applies the shared middleware. The database enforces authorization: every
 //! user request runs under a Postgres role with Row Level Security.
 
-pub mod api;
 pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
 pub mod functions;
 pub mod identity;
+pub mod listen;
 pub mod logs;
 pub mod migrate;
 pub mod panel;
 pub mod pgapi;
-pub mod query;
 pub mod ratelimit;
 pub mod realtime;
+pub mod rest;
 pub mod schema;
 pub mod sql;
 pub mod storage;
@@ -80,7 +80,7 @@ impl AppState {
             Some(url) if config.sql_api_enabled => Some(build_pool(url, 4)?),
             _ => None,
         };
-        let schema = SchemaCache::load(&pool, &config.db_schema).await?;
+        let schema = SchemaCache::load(&pool, &schema::schema_list(&config.db_schema)).await?;
         let verifier = JwtVerifier::new(&config.jwt_secret, config.jwt_audience.as_deref()).map_err(|err| {
             tracing::error!(error = %err, "invalid JWT secret");
             ApiError::Internal
@@ -167,7 +167,7 @@ pub fn router(state: AppState) -> Router {
 
     // Bounded services: small bodies, short requests.
     let bounded = Router::new()
-        .merge(api::router(&state))
+        .merge(rest::router(&state))
         .merge(identity::router(&state))
         .merge(pgapi::router(&state))
         .layer(body_limit())
@@ -181,11 +181,11 @@ pub fn router(state: AppState) -> Router {
     let services = services.route_layer(middleware::from_fn_with_state(state.limiter.clone(), ratelimit::middleware));
 
     Router::new()
-        .route("/health", get(api::health))
-        .route("/ready", get(api::ready))
+        .route("/health", get(rest::health))
+        .route("/ready", get(rest::ready))
         .merge(services)
         .merge(panel)
-        .fallback(api::not_found)
+        .fallback(rest::not_found)
         .layer(middleware::from_fn_with_state(state.logs.clone(), logs::middleware))
         .layer(cors(&state.config))
         .layer(CatchPanicLayer::new())
