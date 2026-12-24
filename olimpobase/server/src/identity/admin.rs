@@ -209,7 +209,7 @@ pub async fn delete_user(
             &[&id],
         )
         .await?;
-        for table in ["identities", "sessions", "one_time_tokens", "flow_state"] {
+        for table in ["identities", "sessions", "one_time_tokens", "flow_state", "mfa_factors"] {
             tx.execute(&format!("delete from auth.{table} where user_id = $1"), &[&id]).await?;
         }
     } else {

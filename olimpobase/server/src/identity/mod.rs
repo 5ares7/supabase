@@ -11,10 +11,12 @@ mod error;
 mod grants;
 mod links;
 mod mail;
+mod mfa;
 mod password;
 mod redirect;
 mod session;
 mod signup;
+mod totp;
 mod users;
 mod validate;
 
@@ -27,7 +29,7 @@ use axum::{
     http::{HeaderMap, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use deadpool_postgres::{Object, Transaction};
 use serde::de::DeserializeOwned;
@@ -68,6 +70,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .route("/recover", post(email_flows::recover))
         .route("/resend", post(email_flows::resend))
         .route("/verify", post(email_flows::verify))
+        .route("/factors/{id}/verify", post(mfa::verify))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_apikey));
     // Reached from an email client, so it cannot carry an apikey.
     let links = Router::new().route("/verify", get(email_flows::verify_link));
@@ -78,6 +81,11 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .route("/logout", post(account::logout))
         .route("/reauthenticate", get(account::reauthenticate))
         .route("/settings", get(settings))
+        .route("/factors", post(mfa::enroll))
+        .route("/factors/{id}", delete(mfa::unenroll))
+        .route("/factors/{id}/challenge", post(mfa::challenge))
+        .route("/admin/users/{id}/factors", get(mfa::admin_list))
+        .route("/admin/users/{id}/factors/{factor_id}", delete(mfa::admin_delete))
         .route("/invite", post(admin::invite))
         .route("/admin/generate_link", post(admin::generate_link))
         .route("/admin/users", get(admin::list_users).post(admin::create_user))

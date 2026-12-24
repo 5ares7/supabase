@@ -16,13 +16,13 @@ use super::{
     email_flows::{RedirectQuery, deliver},
     error::AuthError,
     links::{self, Challenge, Kind},
-    session, users, validate,
+    mfa, session, users, validate,
 };
 use crate::{AppState, auth::AuthContext};
 
 /// A verified token's user and session ids. A token without them (an API key)
 /// does not identify a signed in user.
-fn identity(auth: &AuthContext) -> Result<(Uuid, Uuid), AuthError> {
+pub(super) fn identity(auth: &AuthContext) -> Result<(Uuid, Uuid), AuthError> {
     let claim = |name| auth.claim(name).and_then(|v| Uuid::parse_str(v).ok());
     claim("sub").zip(claim("session_id")).ok_or_else(AuthError::bad_jwt)
 }
@@ -82,7 +82,7 @@ pub async fn reauthenticate(
     Ok(Json(serde_json::json!({})))
 }
 
-async fn require_session(tx: &Transaction<'_>, user: Uuid, session: Uuid) -> Result<users::User, AuthError> {
+pub(super) async fn require_session(tx: &Transaction<'_>, user: Uuid, session: Uuid) -> Result<users::User, AuthError> {
     let live = tx
         .query_opt("select 1 from auth.sessions where id = $1 and user_id = $2 for update", &[&session, &user])
         .await?;
@@ -162,6 +162,11 @@ pub async fn update_user(
     users::lock(&tx, user_id).await?;
     let user = require_session(&tx, user_id, session_id).await?;
     let new_email = email.filter(|e| user.email.as_deref() != Some(e));
+    // Whoever only holds the first factor must not be able to take over the
+    // credentials of an account protected by two.
+    if (hash.is_some() || new_email.is_some()) && mfa::needs_second_factor(&tx, user_id, session_id).await? {
+        return Err(AuthError::insufficient_aal());
+    }
     if hash.is_some() && !reauthenticated(&state, &tx, user_id, session_id, input.nonce.as_deref()).await? {
         // Keeps the failed attempt on record.
         tx.commit().await?;

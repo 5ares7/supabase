@@ -145,6 +145,11 @@ pub async fn to_json(tx: &Transaction<'_>, id: Uuid) -> Result<Value, AuthError>
                    'last_sign_in_at', i.last_sign_in_at, 'created_at', i.created_at, \
                    'updated_at', i.updated_at) order by i.created_at) \
                  from auth.identities i where i.user_id = u.id), '[]'::jsonb)) \
+             || coalesce((select jsonb_build_object('factors', jsonb_agg(jsonb_build_object( \
+                   'id', f.id, 'friendly_name', nullif(f.friendly_name, ''), 'factor_type', f.factor_type, \
+                   'status', f.status, 'created_at', f.created_at, 'updated_at', f.updated_at) \
+                   order by f.created_at)) \
+                 from auth.mfa_factors f where f.user_id = u.id having count(*) > 0), '{}'::jsonb) \
              from auth.users u where u.id = $1",
             &[&id],
         )
