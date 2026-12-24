@@ -221,20 +221,27 @@ pub async fn create_upload(
     Ok(Json(json!({ "url": url, "token": token })))
 }
 
+/// What an upload token for this key grants: who asked for it, and whether it
+/// may replace an object.
+pub fn upload_grant(
+    secret: &str,
+    token: &str,
+    bucket: &str,
+    name: &str,
+) -> Result<(Option<String>, Mode), StorageError> {
+    let claims = verify(secret, token, Purpose::Upload, bucket, name, now())?;
+    let mode = if claims.upsert { Mode::Upsert } else { Mode::Create };
+    Ok((claims.owner, mode))
+}
+
 pub async fn upload(
     State(state): State<AppState>,
     Path((bucket, name)): Path<(String, String)>,
     Query(query): Query<TokenQuery>,
     request: Request,
 ) -> Result<Json<Value>, StorageError> {
-    let claims = verify(&state.config.jwt_secret, &query.token, Purpose::Upload, &bucket, &name, now())?;
-    let destination = Destination {
-        actor: Actor::Server,
-        owner: claims.owner.as_deref(),
-        bucket: &bucket,
-        name: &name,
-        mode: if claims.upsert { Mode::Upsert } else { Mode::Create },
-    };
+    let (owner, mode) = upload_grant(&state.config.jwt_secret, &query.token, &bucket, &name)?;
+    let destination = Destination { actor: Actor::Server, owner: owner.as_deref(), bucket: &bucket, name: &name, mode };
     upload::store(&state, destination, request).await
 }
 

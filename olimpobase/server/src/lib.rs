@@ -154,6 +154,17 @@ fn cors(config: &Config) -> CorsLayer {
         .allow_headers(AllowHeaders::mirror_request())
         .expose_headers([
             header::CONTENT_RANGE,
+            header::ETAG,
+            // Resumable uploads are driven by these from the browser.
+            header::LOCATION,
+            HeaderName::from_static("tus-resumable"),
+            HeaderName::from_static("tus-version"),
+            HeaderName::from_static("tus-extension"),
+            HeaderName::from_static("tus-max-size"),
+            HeaderName::from_static("upload-offset"),
+            HeaderName::from_static("upload-length"),
+            HeaderName::from_static("upload-metadata"),
+            HeaderName::from_static("upload-expires"),
             header::LINK,
             HeaderName::from_static("x-request-id"),
             HeaderName::from_static("x-total-count"),
@@ -195,6 +206,7 @@ pub fn router(state: AppState) -> Router {
         .fallback(rest::not_found)
         .layer(middleware::from_fn_with_state(state.logs.clone(), logs::middleware))
         .layer(cors(&state.config))
+        .layer(middleware::from_fn_with_state(state.clone(), storage::tus_discovery))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),

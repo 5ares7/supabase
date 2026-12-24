@@ -54,6 +54,11 @@ impl StorageError {
         Self::new(StatusCode::REQUEST_TIMEOUT, "request_timeout", "The upload stalled")
     }
 
+    /// A refusal defined by an upload protocol (TUS).
+    pub fn protocol(status: StatusCode, error: &'static str, message: &str) -> Self {
+        Self::new(status, error, message)
+    }
+
     pub fn not_implemented(message: &str) -> Self {
         Self::new(StatusCode::NOT_IMPLEMENTED, "not_implemented", message)
     }
