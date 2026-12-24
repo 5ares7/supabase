@@ -47,7 +47,7 @@ async fn is_absent_unless_enabled_and_needs_service_role() {
     let body = Some(json!({ "query": "select 1" }));
     assert_eq!(call(&on, "POST", "/pg/query", None, body.clone()).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(call(&on, "POST", "/pg/query", Some("anon"), body.clone()).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(call(&on, "GET", "/pg/tables", Some("authenticated"), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&on, "POST", "/pg/query", Some("authenticated"), body).await.0, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -74,31 +74,5 @@ async fn scripts_are_atomic_and_sessions_are_reset() {
     for _ in 0..6 {
         assert_eq!(sql(&app, "begin; set role anon").await.0, StatusCode::OK);
         assert_eq!(sql(&app, "select current_user::text = session_user::text as ok").await.1, json!([{ "ok": true }]));
-    }
-}
-
-#[tokio::test]
-async fn lists_tables_by_schema() {
-    let app = app(true).await;
-    let (status, body) =
-        call(&app, "GET", "/pg/tables?included_schemas=public&include_columns=true", Some("service_role"), None).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body.as_array().unwrap().len(), 1);
-    assert_eq!(body[0]["name"], "items");
-    assert_eq!(body[0]["columns"].as_array().unwrap().len(), 3);
-    for path in [
-        "views",
-        "materialized-views",
-        "foreign-tables",
-        "types",
-        "extensions",
-        "policies",
-        "publications",
-        "triggers",
-        "column-privileges",
-    ] {
-        let (status, body) = call(&app, "GET", &format!("/pg/{path}"), Some("service_role"), None).await;
-        assert_eq!(status, StatusCode::OK, "{path}: {body}");
-        assert!(body.is_array(), "{path}");
     }
 }

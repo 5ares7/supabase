@@ -27,7 +27,7 @@ controles de seguridad son obligatorios y qué queda fuera. La operación está 
 | Edge Functions | Funciones TypeScript en procesos Deno aislados | `functions/` |
 | pg_cron, pg_net, pgmq, webhooks | Mismas funciones SQL, ejecutadas por el servidor | `automation/` |
 | Vault | Secretos cifrados consultables desde SQL | `db/migrations/0008_vault.sql` |
-| postgres-meta | API de SQL para administración | `pgapi/`, `db/pgmeta/` |
+| postgres-meta | API de SQL para administración, base del panel | `pgapi/` |
 | Studio | **Olimpo**, panel propio en español | `panel/` |
 | Logs y Advisors | Registro de peticiones y revisiones de seguridad y rendimiento | `logs.rs`, panel |
 
@@ -108,7 +108,7 @@ El contrato completo, con cabeceras, códigos y casos límite, está en
 | `/storage/v1/*` | Archivos |
 | `/realtime/v1/websocket`, `/realtime/v1/api/broadcast` | Tiempo real |
 | `/functions/v1/{función}` | Funciones |
-| `/pg/*` | SQL de administración; exige `service_role` y `OB_SQL_API_ENABLED` |
+| `/pg/query` | SQL de administración; exige `service_role` y `OB_SQL_API_ENABLED` |
 | `/panel/` | Panel; exige `OB_PANEL_PASSWORD` |
 | `/health`, `/ready` | Vida del proceso; base alcanzable |
 

@@ -105,3 +105,12 @@ Cada error encontrado se registra con su causa raíz, la corrección y la regla 
 - **Corrección:** lo añadido pasó a `0011`, y `db/migrations/publicadas.sha256` fija las publicadas.
 - **Prueba:** `published_migrations_never_change`, más el ensayo de actualización desde 0.2.0.
 - **Regla:** al publicar una versión, sus migraciones entran en esa lista.
+
+## L-013 — Quedaban consultas ajenas en un proyecto declarado propio
+
+- **Síntoma:** el plano decía «todo el código es propio», pero `db/pgmeta/` tenía once consultas
+  tomadas de postgres-meta.
+- **Causa raíz:** se incorporaron para el panel original; al escribir Olimpo dejaron de usarse y nadie
+  las retiró.
+- **Corrección:** eliminadas junto con sus rutas. Olimpo usa solo `/pg/query`.
+- **Regla:** antes de afirmar la autoría se busca código de origen externo en todo el árbol.
