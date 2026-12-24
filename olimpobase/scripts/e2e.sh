@@ -23,14 +23,18 @@ secret() { openssl rand -hex 24; }
 url_for() { sed -E "s/dbname=[^ ]+/dbname=$DB/" <<< "$OB_TEST_ADMIN_URL"; }
 
 admin -c "drop database if exists $DB with (force)" -c "create database $DB"
-export OB_ADMIN_DATABASE_URL="$(url_for)" OB_JWT_SECRET="$(secret)" OB_PANEL_PASSWORD="$(secret)"
+OB_ADMIN_DATABASE_URL=$(url_for)
+OB_JWT_SECRET=$(secret)
+OB_PANEL_PASSWORD=$(secret)
+export OB_ADMIN_DATABASE_URL OB_JWT_SECRET OB_PANEL_PASSWORD
 export OB_SQL_API_ENABLED=true OB_BIND_ADDR="127.0.0.1:$PORT" OB_EXTERNAL_URL="http://127.0.0.1:$PORT"
 export OB_STORAGE_DIR="$work/storage" OB_FUNCTIONS_DIR="$work/functions" OB_DENO="$OB_TEST_DENO"
 cd "$work" # no .env here
 "$BIN" migrate > migrate.log || { cat migrate.log; exit 1; }
 role_password=$(secret)
 admin <<< "alter role authenticator password '$role_password'"
-export OB_DATABASE_URL="$(url_for | sed -E "s/user=[^ ]+/user=authenticator/; s/password=[^ ]+//") password=$role_password"
+OB_DATABASE_URL="$(url_for | sed -E "s/user=[^ ]+/user=authenticator/; s/password=[^ ]+//") password=$role_password"
+export OB_DATABASE_URL
 "$BIN" serve > server.log 2>&1 & server=$!
 for _ in $(seq 50); do curl -fso /dev/null "$OB_EXTERNAL_URL/ready" && break; sleep 0.2; done
 curl -fso /dev/null "$OB_EXTERNAL_URL/ready" || { cat server.log; exit 1; }

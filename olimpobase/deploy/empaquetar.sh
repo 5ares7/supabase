@@ -6,10 +6,8 @@ set -euo pipefail
 umask 022
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-DENO_VERSION=2.9.9
-DENO_SHA512='sha512-4nHu+o07n/pof1W6x1gdZXkZ2r+5P1XOaNWxDS5hzUppR2CBA5pLby8qm7d8e/+XsJrwNJwJRhINia6OFeKHXg=='
 SALIDA="$(mkdir -p "${1:-dist}" && cd "${1:-dist}" && pwd)"
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' server/Cargo.toml | head -1)
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 [ -n "$VERSION" ] || { echo 'no se encontró la versión' >&2; exit 1; }
 
 if [ "${OMITIR_COMPILAR:-0}" != 1 ]; then
@@ -20,16 +18,11 @@ fi
 
 temporal=$(mktemp -d)
 trap 'rm -rf "$temporal"' EXIT
-curl -fsSL --retry 3 -o "$temporal/deno.tgz" \
-  "https://registry.npmjs.org/@deno/linux-x64-glibc/-/linux-x64-glibc-$DENO_VERSION.tgz"
-obtenido="sha512-$(openssl dgst -sha512 -binary "$temporal/deno.tgz" | base64 -w0)"
-[ "$obtenido" = "$DENO_SHA512" ] || { echo 'la huella de Deno no coincide' >&2; exit 1; }
-
+deno=$(deploy/obtener-deno.sh "$temporal/deno")
 nombre="olimpobase-$VERSION-linux-x86_64"
 paquete="$temporal/$nombre"
 mkdir "$paquete"
-tar -C "$temporal" -xzf "$temporal/deno.tgz" package/deno
-install -m 0755 "$temporal/package/deno" "$paquete/deno"
+install -m 0755 "$deno" "$paquete/deno"
 install -m 0755 "${CARGO_TARGET_DIR:-target}/release/olimpobase" deploy/instalar.sh deploy/olimpobase-ctl "$paquete/"
 install -m 0644 deploy/*.service deploy/*.timer MANUAL.md "$paquete/"
 tar -C "$temporal" --owner=0 --group=0 -czf "$SALIDA/$nombre.tar.gz" "$nombre"

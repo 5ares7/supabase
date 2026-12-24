@@ -100,7 +100,8 @@ hacer pct exec "$CTID" -- /root/olimpobase-paquete/instalar.sh "${EXTRA[@]}"
 hacer pct exec "$CTID" -- rm -rf /root/olimpobase-paquete
 
 if [ -n "$REPLICA" ]; then
-  if pvesr list | awk '{print $1}' | grep -qx "$CTID-0"; then
+  replicas=$(pvesr list | awk '{print $1}')
+  if grep -qx "$CTID-0" <<< "$replicas"; then
     echo "la réplica $CTID-0 ya existe"
   else
     paso "Réplica hacia $REPLICA"

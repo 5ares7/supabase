@@ -16,43 +16,93 @@ permissions:
 
 concurrency:
   group: olimpobase-${{ github.ref }}
-  cancel-in-progress: true
+  # A release in progress is never interrupted.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    working-directory: olimpobase
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: olimpobase
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: ci-only-password
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     env:
-      CARGO_TERM_COLOR: always
       OB_TEST_ADMIN_URL: host=127.0.0.1 port=5432 user=postgres password=ci-only-password dbname=postgres
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
+          persist-credentials: false
           sparse-checkout: |
             olimpobase
             .github
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Start PostgreSQL 17
+        run: |
+          docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=ci-only-password postgres:17-trixie \
+            -c wal_level=logical -c max_connections=200
+          for _ in $(seq 60); do pg_isready -q -h 127.0.0.1 -U postgres && exit 0; sleep 1; done
+          docker logs pg; exit 1
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            olimpobase/target
+          key: olimpobase-debug-${{ hashFiles('olimpobase/Cargo.lock') }}
+      - name: Panel
+        working-directory: olimpobase/panel
+        run: npm ci --no-audit --no-fund && npm test && npm run build
       - name: Format
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Deno
+        run: echo "OB_TEST_DENO=$(deploy/obtener-deno.sh "$RUNNER_TEMP/deno")" >> "$GITHUB_ENV"
       - name: Tests
         run: cargo test --locked
+      - name: Official client and browser
+        run: |
+          (cd compat && npm ci --no-audit --no-fund)
+          cargo build --locked
+          scripts/e2e.sh
+      - name: Shell scripts
+        run: shellcheck --severity=warning deploy/*.sh deploy/olimpobase-ctl scripts/*.sh
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+          sparse-checkout: olimpobase
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Publish the version once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          tag="olimpobase-v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag is already published"
+            exit 0
+          fi
+          rustup toolchain install stable --profile minimal && rustup default stable
+          deploy/empaquetar.sh dist
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Olimpobase $version" --notes 'Instalación y actualización: olimpobase/MANUAL.md' dist/*

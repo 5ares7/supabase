@@ -3,7 +3,7 @@
 # Usage: scripts/dev-db.sh [start|stop|status]
 set -euo pipefail
 
-PGBIN="${PGBIN:-$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)}"
+PGBIN="${PGBIN:-$(find /usr/lib/postgresql -mindepth 2 -maxdepth 2 -name bin 2>/dev/null | sort -V | tail -1)}"
 DATA="${OB_DEV_PGDATA:-/var/tmp/olimpobase-pg}"
 PORT="${OB_DEV_PGPORT:-54329}"
 RUN_AS=()
