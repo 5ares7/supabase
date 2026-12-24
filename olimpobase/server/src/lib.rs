@@ -8,6 +8,7 @@
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod dashboard;
 pub mod db;
 pub mod error;
 pub mod identity;
@@ -176,7 +177,7 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(api::health))
         .route("/ready", get(api::ready))
         .merge(services)
-        .fallback(api::not_found)
+        .merge(dashboard::router(&state))
         .layer(cors(&state.config))
         .layer(CatchPanicLayer::new())
         .layer(TraceLayer::new_for_http())
