@@ -1,259 +1,207 @@
 # BLUEPRINT — Olimpobase
 
-Plataforma backend sobre Postgres escrita en Rust: API REST autogenerada, autenticación con JWT,
-Row Level Security, realtime y storage, empaquetados en **un solo binario**.
-
-Este documento es autosuficiente: describe qué se construye, cómo encaja cada pieza, qué controles
-de seguridad son obligatorios y en qué orden se construye, con un criterio de aceptación verificable
-por paso.
-
----
+Plataforma de datos propia, compatible con los clientes de Supabase, en **un solo servidor escrito
+en Rust** sobre PostgreSQL. Este documento describe qué se construye, cómo encaja cada pieza, qué
+controles de seguridad son obligatorios y qué queda fuera. La operación está en
+[`MANUAL.md`](MANUAL.md).
 
 ## 1. Visión
 
-Ofrecer las capacidades centrales de un backend-as-a-service (datos, auth, realtime, storage) con:
-
-| Objetivo | Cómo se mide |
+| Objetivo | Cómo se comprueba |
 | --- | --- |
-| Un binario en lugar de una docena de servicios | `olimpobase serve` levanta todo; solo depende de Postgres (y de un bucket S3 cuando se active storage) |
-| Seguridad por defecto | Ninguna tabla queda expuesta sin `GRANT` explícito; toda petición exige JWT; sin escrituras masivas sin filtro |
-| Rendimiento | El JSON lo arma Postgres (`json_agg`); el servidor no deserializa filas. Objetivo: p99 < 20 ms en lecturas simples con pool caliente |
-| Operación simple | Configuración solo por variables de entorno; arranque idempotente (`db/bootstrap.sql`) |
+| Usar las aplicaciones existentes sin cambiarlas | `compat/` ejecuta `@supabase/supabase-js` 2.104.1 contra el servidor |
+| Un servicio en lugar de una docena de contenedores | Un binario, PostgreSQL y Deno para las funciones |
+| Todo el código es propio | Panel, servicios y API de SQL no usan imágenes ni extensiones de terceros |
+| Seguro sin configurar nada | Una tabla nueva no es visible hasta que se otorga permiso; todo secreto se genera al instalar |
+| Operable por una persona | Instalar, actualizar, respaldar y restaurar son un comando cada uno |
 
 ## 2. Alcance
 
-**v1 (este PR, fase 1):** núcleo HTTP, API REST sobre un esquema, JWT → roles de Postgres, RLS,
-rate limiting, límites de cuerpo y de tiempo, health/readiness, recarga del cache de esquema,
-CLI para emitir tokens.
+| Área del original | En Olimpobase | Módulo |
+| --- | --- | --- |
+| PostgREST | API REST: filtros, relaciones anidadas, RPC, OpenAPI | `rest/`, `schema/` |
+| pg_graphql | GraphQL en `/graphql/v1` | `graphql/` |
+| GoTrue | Correo y contraseña, enlaces, códigos, MFA, OAuth/OIDC, teléfono, administración | `identity/` |
+| Storage | Depósitos, enlaces firmados, subida reanudable, S3, imágenes | `storage/` |
+| Realtime | Mensajes, presencia y cambios de tablas filtrados por RLS | `realtime/` |
+| Edge Functions | Funciones TypeScript en procesos Deno aislados | `functions/` |
+| pg_cron, pg_net, pgmq, webhooks | Mismas funciones SQL, ejecutadas por el servidor | `automation/` |
+| Vault | Secretos cifrados consultables desde SQL | `db/migrations/0008_vault.sql` |
+| postgres-meta | API de SQL para administración | `pgapi/`, `db/pgmeta/` |
+| Studio | Panel propio en español | `panel/` |
+| Logs y Advisors | Registro de peticiones y revisiones de seguridad y rendimiento | `logs.rs`, panel |
 
-**Fases siguientes:** servicio de auth (registro, login, refresh), RPC (`/rest/v1/rpc/{fn}`),
-realtime por WebSocket, storage S3, OpenAPI, embebido de relaciones.
-
-**Fuera de alcance:** panel web tipo Studio, multi-tenant con varios Postgres por proceso,
-edge functions.
+**Fuera de alcance**, por ser del servicio en la nube y no de la plataforma: facturación,
+organizaciones, ramas de base de datos, réplicas de lectura administradas, almacenes analíticos y
+vectoriales, y reenvío de registros a terceros. **No implementado:** SAML y WebAuthn salvo que la
+sección 7 indique lo contrario, y un agrupador de conexiones externo (Supavisor); el servidor usa
+su propio grupo de conexiones.
 
 ## 3. Stack
 
-Versiones verificadas contra crates.io el 2026-12-16. Fijadas en `server/Cargo.toml` y `Cargo.lock`.
+Las versiones exactas están en `Cargo.lock`, `panel/package-lock.json` y `compat/package-lock.json`.
 
-| Pieza | Elección | Versión | Por qué |
-| --- | --- | --- | --- |
-| Lenguaje | Rust, edición 2024 | MSRV 1.88 | Seguridad de memoria, binario único, `let`-chains |
-| HTTP | axum | 0.8.9 | Ecosistema tower, extractores tipados |
-| Runtime | tokio | 1.54.2 | Estándar de facto |
-| Driver Postgres | tokio-postgres | 0.7.19 | Consultas dinámicas con parámetros, sin macros de compilación |
-| Pool | deadpool-postgres | 0.15.0 | Pool async simple y probado |
-| JWT | jsonwebtoken (backend `rust_crypto`) | 12.0.0 | HS256 hoy; RS256/ES256 disponibles para auth futuro |
-| Middleware | tower-http | 0.7.1 | CORS, límite de cuerpo, timeout, request-id, catch-panic, trazas |
-| Rate limiting | governor | 0.10.4 | Token bucket por IP sin dependencias externas |
-| Logs | tracing + tracing-subscriber | 0.1.45 / 0.3.24 | Logs estructurados con filtro por entorno |
-| Base de datos | PostgreSQL | 14+ (probado en 16) | RLS, `json_populate_recordset`, roles |
+| Pieza | Elección | Motivo |
+| --- | --- | --- |
+| Lenguaje | Rust 2024, MSRV 1.88 | Memoria segura y un solo binario |
+| HTTP | axum 0.8, tower-http 0.7, tokio | Middleware componible y WebSocket |
+| PostgreSQL | 17 en producción; se prueba también en 16 | Replicación lógica, RLS |
+| Acceso a datos | tokio-postgres, deadpool | SQL dinámico siempre con parámetros |
+| Criptografía | jsonwebtoken, argon2, aes-gcm, hkdf, hmac | Implementaciones en Rust mantenidas |
+| Funciones | Deno 2.9.9, fijado por huella | Permisos por proceso |
+| Panel | React 19, Vite 8, TypeScript 7, CodeMirror 6 | Se compila y viaja dentro del binario |
+| Destino | Debian 13, systemd, LXC sin privilegios | Lo que ya opera el clúster |
 
 ## 4. Arquitectura
 
 ```
-cliente ──HTTP──▶ olimpobase (axum)
-                   ├─ request-id · trazas · headers sensibles ocultos
-                   ├─ catch-panic · CORS · timeout · límite de cuerpo
-                   ├─ rate limit por IP (solo /rest y /admin)
-                   ├─ JwtVerifier ── role ∈ {anon, authenticated, service_role}
-                   ├─ SchemaCache ── valida tabla/columnas y da el tipo de cada columna
-                   ├─ QuerySpec ──── query string → SQL con parámetros ($n::text::<tipo>)
-                   └─ db::begin ──── BEGIN; set_config(role, claims, statement_timeout) local
-                                        │
-                                        ▼
-                                  PostgreSQL (conexión como `authenticator`)
-                                  RLS evalúa auth.uid() / auth.role() / auth.jwt()
+ aplicaciones (supabase-js, curl, S3)          administración (navegador)
+                 │                                        │
+                 ▼                                        ▼
+┌──────────────────────────── olimpobase ───────────────────────────────┐
+│ número de petición · trazas sin secretos · CORS · registro             │
+│                                                                        │
+│  límite por IP ─▶ /rest /graphql /auth /storage /realtime /functions    │
+│                          │                   │            │            │
+│  /panel (sesión) ────────┘ mismos servicios  │            ▼            │
+│                                              │     proceso Deno por    │
+│  tareas: cron · avisos · purgas · slot       │     función, sin        │
+│          de replicación                      │     archivos ni entorno │
+└──────────┬───────────────────────────────────┴─────────────────────────┘
+           ▼ rol por transacción                       ▼
+     PostgreSQL 17 (RLS, WAL lógico)          /var/lib/olimpobase
 ```
 
-Módulos (`server/src`): `config`, `error`, `sql`, `schema`, `query`, `auth`, `db`, `ratelimit`,
-`api`, `lib` (estado y router), `main` (CLI: `serve`, `token`).
+Cada petición abre una transacción, fija con `set_config(..., true)` el rol, los datos del token y
+el tiempo máximo, y ejecuta una sola sentencia generada. PostgreSQL decide el acceso; el servidor
+nunca filtra filas por su cuenta. El JSON lo arma PostgreSQL.
 
-## 5. Modelo de datos y roles
+El panel no tiene privilegios especiales en el servidor: tras su propio acceso llama a los mismos
+servicios, dentro del proceso, con un token `service_role` de 60 segundos que el navegador no ve.
 
-`db/bootstrap.sql` (idempotente) crea:
+## 5. Modelo de datos
 
-| Rol | Login | Propósito |
+| Esquema | Contenido | Quién llega |
 | --- | --- | --- |
-| `authenticator` | sí, `NOINHERIT` | Único usuario del pool. Sin privilegios propios; cambia de rol por petición |
-| `anon` | no | Peticiones con la llave pública |
-| `authenticated` | no | Usuario con sesión |
-| `service_role` | no, `BYPASSRLS` | Backend de confianza |
+| `public` | Tablas del usuario | Según permisos y RLS |
+| `auth` | Usuarios, identidades, sesiones, factores, `auth.uid()`, `auth.jwt()` | Funciones públicas; tablas solo el servidor |
+| `storage` | Depósitos y objetos, con RLS | Según políticas |
+| `realtime` | `realtime.messages` para canales privados, `realtime.send` | Según políticas |
+| `cron`, `net`, `pgmq`, `supabase_functions` | Automatización | `postgres` y `service_role` |
+| `vault` | Secretos cifrados | `postgres` y `service_role` |
+| `olimpo` | Migraciones, registros, funciones, consultas guardadas | Solo el superusuario |
 
-Funciones para políticas: `auth.jwt()` (claims como `jsonb`), `auth.uid()` (`sub` como `uuid`, o
-`NULL` si no es un uuid válido), `auth.role()`. Se revoca `CREATE` en `public` a `PUBLIC`.
+Roles: `authenticator` (el único que inicia sesión, sin permisos propios), `anon`, `authenticated`,
+`service_role` (ignora RLS). Las migraciones están en `db/migrations`, van dentro del binario, se
+aplican en orden con bloqueo y guardan su huella: una migración aplicada no se puede editar.
 
-Patrón de tabla recomendado:
+## 6. API
 
-```sql
-create table public.todos (
-  id bigint generated always as identity primary key,
-  owner uuid not null default auth.uid(),
-  title text not null
-);
-alter table public.todos enable row level security;
-create policy todos_owner on public.todos for all to authenticated
-  using (owner = auth.uid()) with check (owner = auth.uid());
-grant select, insert, update, delete on public.todos to authenticated;
-```
+El contrato completo, con cabeceras, códigos y casos límite, está en
+[`docs/PROTOCOLO.md`](docs/PROTOCOLO.md).
 
-## 6. API REST
-
-Base: `/rest/v1/{relación}` sobre el esquema `OB_DB_SCHEMA` (por defecto `public`).
-
-| Método | Efecto | Reglas |
-| --- | --- | --- |
-| `GET` | Lee filas | Transacción `READ ONLY`; `limit` acotado por `OB_MAX_ROWS` |
-| `POST` | Inserta un objeto o un arreglo de objetos | 201; no admite filtros |
-| `PATCH` | Actualiza con un objeto | Exige ≥ 1 filtro |
-| `DELETE` | Borra | Exige ≥ 1 filtro |
-
-Query string:
-
-| Parámetro | Ejemplo |
+| Ruta | Servicio |
 | --- | --- |
-| `select` | `select=id,title` (también define el `RETURNING` de escrituras) |
-| filtro | `priority=gte.3`, `title=ilike.*leche*`, `id=in.(1,2,3)`, `done=is.null`, `priority=not.eq.5` |
-| `order` | `order=priority.desc.nullslast,id` |
-| `limit` / `offset` | `limit=20&offset=40` |
-
-Operadores: `eq neq gt gte lt lte like ilike in is`, con prefijo `not.` opcional. `*` equivale a
-`%` en `like`/`ilike`.
-
-Cabeceras: `Authorization: Bearer <jwt>` o `apikey: <jwt>`; `Prefer: return=minimal`
-(sin cuerpo), `Prefer: count=exact` (total en `Content-Range: 0-9/42`).
-
-Otras rutas: `GET /health`, `GET /ready` (hace `select 1`), `POST /admin/schema/reload`
-(solo `service_role`).
-
-Formato de error, siempre JSON: `{"code": "...", "message": "..."}`. Códigos propios `OB4xx/OB5xx`;
-errores de Postgres con su SQLSTATE (`42501`, `23505`, `22P02`, ...).
+| `/rest/v1/{tabla}`, `/rest/v1/rpc/{función}` | REST |
+| `/graphql/v1` | GraphQL |
+| `/auth/v1/*` | Usuarios |
+| `/storage/v1/*` | Archivos |
+| `/realtime/v1/websocket`, `/realtime/v1/api/broadcast` | Tiempo real |
+| `/functions/v1/{función}` | Funciones |
+| `/pg/*` | SQL de administración; exige `service_role` y `OB_SQL_API_ENABLED` |
+| `/panel/` | Panel; exige `OB_PANEL_PASSWORD` |
+| `/health`, `/ready` | Vida del proceso; base alcanzable |
 
 ## 7. Autenticación
 
-- Toda petición a `/rest` y `/admin` exige un JWT HS256 firmado con `OB_JWT_SECRET` (≥ 32 bytes,
-  validado al arrancar). Sin token → 401.
-- Se valida firma, algoritmo (solo HS256; `alg: none` rechazado), `exp` obligatorio con 30 s de
-  margen y, si se configura, `aud`.
-- El claim `role` debe ser exactamente `anon`, `authenticated` o `service_role`. Cualquier otro
-  valor (por ejemplo `postgres`) → 401: un token nunca puede elegir un rol arbitrario.
-- `olimpobase token --role anon --days 365` emite la llave pública; `--role service_role` la de
-  backend. **Fase 2** añade `/auth/v1` (registro, login con Argon2id, refresh tokens rotativos,
-  revocación) sin cambiar este contrato.
+- Tokens HS256 de vida corta (una hora) con rol y sesión; el token de renovación es opaco, se guarda
+  como huella y rota en cada uso. Reutilizar uno viejo cierra la sesión.
+- Contraseñas con Argon2id. Las respuestas no revelan si una dirección está registrada, ni siquiera
+  con peticiones simultáneas.
+- Enlaces y códigos de un solo uso, con espera entre envíos y límite de intentos.
+- Panel: usuario y contraseña propios, cookie firmada `HttpOnly`, `SameSite=Strict`, 12 horas.
+  Cambiar la contraseña cierra todas las sesiones.
 
 ## 8. Autorización
 
-1. **Privilegios SQL** (`GRANT`): sin grant, el rol recibe 403 (`42501`).
-2. **RLS**: las políticas filtran filas usando los claims de la transacción.
-3. **Aplicación**: escrituras sin filtro rechazadas; columnas y tablas validadas contra el cache;
-   recarga de esquema solo para `service_role`.
+1. **Permiso** (`GRANT`): sin él, la API responde 401 o 403. Las tablas nuevas no lo tienen.
+2. **Política** (RLS): decide las filas. Con RLS y sin políticas nadie ve nada.
+3. **Columnas**: los permisos por columna también se respetan en tiempo real.
 
-Los ajustes `role`, `request.jwt.claims` y `statement_timeout` se aplican con
-`set_config(..., true)`: viven solo dentro de la transacción de la petición y no se filtran a la
-siguiente petición que reutilice la conexión.
+Archivos usa políticas sobre `storage.objects`; los canales privados, sobre `realtime.messages`.
 
-## 9. Protección de endpoints
+## 9. Protección de los servicios
 
-| Control | Valor por defecto | Variable |
-| --- | --- | --- |
-| Rate limit por IP (token bucket) | 50/s, ráfaga 100 → 429 + `Retry-After` | `OB_RATE_LIMIT_PER_SECOND`, `OB_RATE_LIMIT_BURST` |
-| IP real tras proxy | desactivado | `OB_TRUST_PROXY_HEADERS` |
-| Tamaño máximo de cuerpo | 1 MiB → 413 | `OB_BODY_LIMIT_BYTES` |
-| Timeout de petición | 15 s → 504 | `OB_REQUEST_TIMEOUT_MS` |
-| Timeout de sentencia SQL | 8 s → 504 | `OB_STATEMENT_TIMEOUT_MS` |
-| Filas máximas por lectura | 1000 | `OB_MAX_ROWS` |
-| CORS | ningún origen permitido | `OB_CORS_ORIGINS` |
-| Pánicos | capturados → 500 genérico | — |
+| Riesgo | Control |
+| --- | --- |
+| Inyección SQL | Identificadores validados contra el esquema y citados; valores siempre como parámetros |
+| Consultas abusivas | Máximo de filas, tiempo máximo por sentencia, límite de cuerpo, límite por IP |
+| Borrado masivo por error | `PATCH` y `DELETE` sin filtro se rechazan |
+| Ruta de archivo maliciosa | El nombre nunca forma la ruta en disco: se usa un identificador |
+| Contenido ajeno en el dominio del panel | Archivos y funciones se sirven con CSP `sandbox` y `nosniff` |
+| Peticiones cruzadas al panel | `SameSite=Strict`, `Sec-Fetch-Site` y `Origin` |
+| Función hostil o rota | Proceso sin archivos, programas ni entorno del servidor; límites de memoria y tiempo |
+| Disco lleno por un suscriptor caído | `max_slot_wal_keep_size`; el slot es temporal |
+| Suplantar la IP | `X-Forwarded-For` solo se lee con `OB_TRUST_PROXY_HEADERS=true`, y solo su último valor |
 
-Inyección SQL: los identificadores solo llegan al SQL después de validarse contra el catálogo y se
-citan con `quote_ident`; los tipos salen de `format_type` del catálogo; todos los valores viajan
-como parámetros. Los límites `limit`/`offset` se parsean como enteros.
+## 10. Secretos
 
-## 10. Datos sensibles y secretos
+| Secreto | Dónde vive |
+| --- | --- |
+| Clave JWT, contraseñas de base y panel | `/etc/olimpobase/olimpobase.env`, `root`, modo 600 |
+| Variables de las funciones | En la base, cifradas con AES-256-GCM; la clave deriva de la JWT |
+| `vault` | En la base, cifrado; la llave está en un archivo aparte |
+| Llaves `anon` y `service_role` | No se guardan: se firman al pedirlas |
 
-- Secretos solo por entorno o `.env` local (ignorado por git, permisos `600`). `.env.example`
-  documenta las variables sin valores reales.
-- La contraseña de `authenticator` no está en ningún archivo del repo; se fija con
-  `alter role ... password` desde el gestor de secretos.
-- `Authorization` y `apikey` se marcan como cabeceras sensibles: no aparecen en las trazas.
-- Los errores de Postgres devuelven `code` y `message`, nunca `DETAIL` (que puede contener valores
-  de filas, por ejemplo `Key (email)=(...)`). El detalle completo solo va a logs en nivel `debug`.
-- Un `.env` mal formado detiene el arranque con un error explícito (ver `LECCIONES.md`).
+Ningún secreto se escribe en registros, argumentos de comandos ni respuestas de error. El registro
+de peticiones guarda la ruta sin sus parámetros. El repositorio solo contiene `.env.example`.
 
-## 11. Realtime (fase 3)
+## 11. Tiempo real
 
-- Replicación lógica con `pgoutput` sobre una publicación `olimpobase_realtime`.
-- Endpoint `GET /realtime/v1` (WebSocket). El cliente se suscribe a `tabla` + filtro (misma
-  gramática que REST).
-- Autorización por evento: antes de entregar un cambio, se comprueba visibilidad ejecutando
-  `select 1 from tabla where pk = $1` en una transacción con el rol y claims del suscriptor
-  (RLS real, sin reimplementar políticas). Lotes por tabla para no hacer una consulta por evento y
-  por cliente.
-- Límites: suscripciones por conexión, mensajes por segundo, tamaño de cola por cliente
-  (desconexión si se llena).
+Protocolo Phoenix, versiones 1 y 2. Un slot lógico temporal por servidor, creado solo mientras hay
+suscriptores. Cada cambio se vuelve a leer con el rol de cada suscriptor antes de entregarse. Si se
+pierde un tramo del flujo, los clientes reciben un aviso `system`.
 
-## 12. Storage (fase 4)
+Mensajes y presencia viven en la memoria del proceso: **se ejecuta una sola instancia activa**. La
+alta disponibilidad es activa-pasiva, con réplica del contenedor.
 
-- Backend S3-compatible (crate `object_store`) configurado por entorno.
-- Metadatos en `storage.buckets` y `storage.objects` con RLS; la API consulta esos metadatos como
-  el rol de la petición antes de tocar el bucket.
-- URLs firmadas con HMAC-SHA256 y expiración; validación de tipo MIME y tamaño máximo por bucket;
-  nombres de objeto normalizados (sin `..`, sin rutas absolutas).
+## 12. Archivos y funciones
+
+- Un archivo se escribe aparte, se sincroniza, se confirma su fila y solo entonces sustituye al
+  anterior. Un limpiador recoge restos de subidas interrumpidas.
+- Cada función arranca con la primera petición y se detiene sin uso. Escucha en un socket privado.
+  Publicar una versión no corta las peticiones en curso.
 
 ## 13. Observabilidad
 
-- Logs estructurados (`OB_LOG`, sintaxis `EnvFilter`), con `x-request-id` propagado en la
-  respuesta.
-- `/health` (proceso vivo) y `/ready` (Postgres responde) para orquestadores.
-- Fase 5: métricas Prometheus en un puerto aparte (latencia por ruta, errores por código, uso del
-  pool, rechazos por rate limit).
+`journalctl -u olimpobase`, `olimpo.request_logs` (siete días, visible en el panel), registros por
+función, historial de tareas y de avisos, y las revisiones del asesor. Cada respuesta lleva
+`x-request-id`.
 
 ## 14. Despliegue
 
-- Binario: `cargo build --release` → `target/release/olimpobase`.
-- Pasos de despliegue: aplicar `db/bootstrap.sql` y las migraciones de la aplicación como
-  superusuario, fijar la contraseña de `authenticator`, arrancar `olimpobase serve`, llamar a
-  `POST /admin/schema/reload` tras cada migración.
-- Detrás de un proxy TLS (Caddy, nginx). Olimpobase escucha en `127.0.0.1` por defecto.
-- Fase 5: imagen de contenedor `distroless`, usuario no root.
+Contenedor LXC sin privilegios en el clúster, con PostgreSQL nativo y servicio systemd endurecido.
+`deploy/crear-ct.sh` crea o actualiza el contenedor; `deploy/instalar.sh` hace el resto y revierte
+el binario si la versión nueva no responde. Al fusionar en `master` una versión nueva, CI publica el
+paquete con sus huellas. Respaldo diario con siete copias.
 
-## 15. Orden de construcción
+## 15. Calidad
 
-Cada paso cabe en una sesión, tiene criterio en forma *CUANDO … EL SISTEMA DEBE …* y un comando
-que sale con código 0. `OB_TEST_ADMIN_URL` viene de `scripts/dev-db.sh start`.
+| Capa | Comprobación |
+| --- | --- |
+| Unidad e integración | `cargo test` contra PostgreSQL real; ninguna prueba se omite si falta |
+| Compatibilidad | Cliente oficial sin modificar (`compat/`) |
+| Panel | Pruebas de unidad y recorrido completo con navegador (`panel/e2e/`) |
+| Estilo | `cargo fmt`, `clippy -D warnings`, `tsc`, `shellcheck` |
+| Instalación | Ensayo en Debian 13 con systemd: instalar, repetir, reiniciar, restaurar, revertir |
 
-| # | Paso | Criterio de aceptación | Verificación | Estado |
-| --- | --- | --- | --- | --- |
-| 1 | Workspace, configuración y errores | CUANDO falta `OB_JWT_SECRET` o mide < 32 bytes EL SISTEMA DEBE negarse a arrancar | `cargo build` | ✅ |
-| 2 | Bootstrap de roles y helpers `auth.*` | CUANDO se aplica dos veces EL SISTEMA DEBE terminar sin error | `psql -v ON_ERROR_STOP=1 -f db/bootstrap.sql` (dos veces) | ✅ |
-| 3 | JWT → rol | CUANDO llega un token con `role=postgres`, `alg=none`, expirado o de otra firma EL SISTEMA DEBE responder 401 | `cargo test --lib auth` | ✅ |
-| 4 | Cache de esquema y traductor de query | CUANDO un filtro trae una columna inexistente o un valor con `';drop` EL SISTEMA DEBE rechazarla o pasarlo como parámetro | `cargo test --lib query` | ✅ |
-| 5 | Lecturas, inserciones, updates y deletes | CUANDO el usuario B consulta filas de A EL SISTEMA DEBE devolver `[]`, y CUANDO `PATCH`/`DELETE` no traen filtro EL SISTEMA DEBE responder 400 | `cargo test --test rest_api` | ✅ |
-| 6 | Protección de endpoints | CUANDO se supera la ráfaga EL SISTEMA DEBE responder 429; CUANDO el cuerpo supera el límite, 413 | `cargo test --test rest_api rate_limit oversized` | ✅ |
-| 7 | CI | CUANDO se abre un PR que toca `olimpobase/` EL SISTEMA DEBE correr fmt, clippy y tests contra Postgres | workflow `olimpobase` en verde | ✅ |
-| 8 | RPC `POST /rest/v1/rpc/{fn}` | CUANDO se llama una función sin `EXECUTE` para el rol EL SISTEMA DEBE responder 403 | `cargo test --test rpc` | ⏳ |
-| 9 | Auth: registro y login | CUANDO un usuario se registra y hace login EL SISTEMA DEBE emitir un JWT `authenticated` con `sub` = id del usuario; contraseñas con Argon2id | `cargo test --test auth_api` | ⏳ |
-| 10 | Auth: refresh y revocación | CUANDO se reutiliza un refresh token ya rotado EL SISTEMA DEBE revocar toda la familia | `cargo test --test auth_refresh` | ⏳ |
-| 11 | OpenAPI | CUANDO `service_role` pide `GET /rest/v1/` EL SISTEMA DEBE devolver un documento OpenAPI 3.1 válido | `cargo test --test openapi` | ⏳ |
-| 12 | Embebido de relaciones por FK | CUANDO `select=*,author(name)` EL SISTEMA DEBE anidar el registro relacionado respetando RLS | `cargo test --test embed` | ⏳ |
-| 13 | Realtime | CUANDO A inserta una fila visible solo para A EL SISTEMA DEBE entregarla a A y no a B | `cargo test --test realtime` | ⏳ |
-| 14 | Storage | CUANDO se pide un objeto sin permiso en `storage.objects` EL SISTEMA DEBE responder 403 sin contactar el bucket | `cargo test --test storage` | ⏳ |
-| 15 | Métricas e imagen de contenedor | CUANDO se consulta `/metrics` EL SISTEMA DEBE exponer latencias por ruta | `cargo test --test metrics && docker build .` | ⏳ |
+## 16. Decisiones y riesgos
 
-## 16. Restricciones, riesgos y decisiones
-
-| Decisión | Motivo | Alternativa descartada |
+| Decisión | Motivo | Consecuencia |
 | --- | --- | --- |
-| `tokio-postgres` en vez de `sqlx` | Las consultas son dinámicas (tabla y columnas en tiempo de ejecución); las macros de `sqlx` no aportan | `sqlx` |
-| JSON armado por Postgres | Evita mapear cada tipo de Postgres a Rust y es más rápido | Serializar filas en Rust |
-| Valores como `text` + cast al tipo del catálogo | Un único camino de parámetros para cualquier tipo, incluidos enums y dominios | `ToSql` por tipo |
-| Token obligatorio también para `anon` | Igual que una llave de proyecto: permite rotarla y limitarla | Acceso anónimo sin llave |
-| Escrituras masivas solo con filtro explícito | Un `PATCH` sin filtro es casi siempre un error | Permitirlo como PostgREST |
-
-Riesgos conocidos:
-
-- En inserciones por lote, una columna ausente en un objeto pero presente en otro queda en `NULL`,
-  no en su `DEFAULT`. Mitigación: enviar objetos homogéneos; opción `missing=default` en el paso 8.
-- El cache de esquema no se recarga solo. Mitigación: `POST /admin/schema/reload` tras migrar;
-  fase 3 escuchará eventos DDL.
-- El rate limit es por proceso; con varias réplicas, el límite efectivo se multiplica.
+| Un proceso en lugar de microservicios | Operación por una persona | Escala vertical |
+| Sin extensiones en C de terceros | Funciona con cualquier PostgreSQL | `cron`, `pgmq` y `vault` son propios; no todas sus funciones raras existen |
+| Tablas nuevas sin permisos para `anon` | El error más común del original es exponerlas | Hay que otorgar acceso: el panel lo hace al crear la tabla |
+| Funciones en Deno | Compatibles con el original | Hay un ejecutable de 95 MB en el paquete |
+| Una instancia activa | Sin coordinación entre nodos | Un fallo del nodo interrumpe el servicio hasta que arranca la réplica |
+| HS256 con clave única | Igual que el original autoalojado | Cambiarla invalida todas las llaves |
