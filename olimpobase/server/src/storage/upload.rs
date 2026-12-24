@@ -25,7 +25,7 @@ use super::{
 use crate::AppState;
 
 /// A client that stops sending must not hold a file open forever.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Cap for the multipart fields that are not the file.
 const MAX_FIELD_BYTES: usize = 16 * 1024;
 const MAX_FIELDS: usize = 8;
@@ -39,11 +39,12 @@ pub struct Destination<'a> {
     pub mode: Mode,
 }
 
-struct Upload {
-    file: Received,
-    content_type: String,
-    cache_control: String,
-    user_metadata: Value,
+/// A fully received object waiting for its row.
+pub struct Upload {
+    pub file: Received,
+    pub content_type: String,
+    pub cache_control: String,
+    pub user_metadata: Value,
 }
 
 fn upsert(headers: &HeaderMap) -> bool {
@@ -118,7 +119,8 @@ pub async fn probe(state: &AppState, to: &Destination<'_>) -> Result<(), Storage
     Ok(())
 }
 
-async fn commit(state: &AppState, to: &Destination<'_>, upload: Upload) -> Result<Uuid, StorageError> {
+/// Put a received file in place and write its row, on `to`'s authority.
+pub async fn commit(state: &AppState, to: &Destination<'_>, upload: Upload) -> Result<Uuid, StorageError> {
     let store = Store::new(&state.config.storage.root);
     let metadata = json!({
         "eTag": upload.file.etag,
@@ -176,7 +178,7 @@ fn header_text(headers: &HeaderMap, name: header::HeaderName) -> Option<String> 
     headers.get(name).and_then(|v| v.to_str().ok()).filter(|v| v.len() <= 256).map(str::to_owned)
 }
 
-fn user_metadata(raw: &[u8]) -> Result<Value, StorageError> {
+pub fn user_metadata(raw: &[u8]) -> Result<Value, StorageError> {
     if raw.len() > MAX_FIELD_BYTES {
         return Err(StorageError::invalid("Metadata is too large"));
     }
@@ -185,12 +187,21 @@ fn user_metadata(raw: &[u8]) -> Result<Value, StorageError> {
         .map_err(|_| StorageError::invalid("Metadata must be a JSON object"))
 }
 
-fn check_type(bucket: &Bucket, content_type: &str) -> Result<(), StorageError> {
+pub fn check_type(bucket: &Bucket, content_type: &str) -> Result<(), StorageError> {
     if validate::mime_allowed(bucket.allowed_mime_types.as_deref(), content_type) {
         Ok(())
     } else {
         Err(StorageError::mime_not_allowed(content_type))
     }
+}
+
+/// `Cache-Control` from the number of seconds `storage-js` sends.
+pub fn max_age(seconds: &[u8]) -> Result<String, StorageError> {
+    std::str::from_utf8(seconds)
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .map(|seconds| format!("max-age={seconds}"))
+        .ok_or_else(|| StorageError::invalid("cacheControl must be a number of seconds"))
 }
 
 /// Accept either a raw body or the multipart form `storage-js` builds.
@@ -278,13 +289,7 @@ async fn receive_multipart(
             value.extend_from_slice(&chunk);
         }
         match name.as_str() {
-            "cacheControl" => {
-                let seconds: u32 = std::str::from_utf8(&value)
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .ok_or_else(|| StorageError::invalid("cacheControl must be a number of seconds"))?;
-                cache_control = format!("max-age={seconds}");
-            }
+            "cacheControl" => cache_control = max_age(&value)?,
             "metadata" => metadata = user_metadata(&value)?,
             _ => {}
         }

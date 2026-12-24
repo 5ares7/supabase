@@ -75,6 +75,14 @@ Códigos: `invalid_credentials`, `user_already_exists`, `email_not_confirmed`, `
   `{name,id,updated_at,created_at,last_accessed_at,metadata}`; las carpetas llevan `id: null`.
 - `POST /object/move` y `/object/copy` `{bucketId,sourceKey,destinationKey,destinationBucket}`;
   `DELETE /object/{b}` `{prefixes:[]}` → objetos borrados.
+- Subida reanudable (TUS 1.0.0; extensiones `creation`, `creation-with-upload`, `termination`,
+  `expiration`): `POST /upload/resumable` con `Upload-Length` y `Upload-Metadata`
+  (`bucketName`, `objectName`, `contentType`, `cacheControl` en segundos, `metadata` JSON;
+  `x-upsert: true` reemplaza) → `201` con `Location`; `HEAD`, `PATCH`
+  (`application/offset+octet-stream`, `Upload-Offset`) y `DELETE` sobre esa URL. Permisos (RLS) al
+  crear y al terminar; solo la identidad que la creó puede continuarla. Con una URL de subida
+  firmada: `/upload/resumable/sign` y cabecera `x-signature`. Caduca a las 24 h (`410`);
+  `423` si otra petición está escribiendo la misma subida; `409` si el desplazamiento no coincide.
 
 ## 4. Realtime (`/realtime/v1`)
 

@@ -8,7 +8,7 @@ use std::{collections::HashSet, time::Duration};
 
 use uuid::Uuid;
 
-use super::{db, files::Store};
+use super::{db, files::Store, tus};
 use crate::{
     AppState,
     db::{ServiceRole, begin_service},
@@ -31,6 +31,8 @@ pub enum SweepError {
     Files(#[from] std::io::Error),
     #[error("database: {0}")]
     Database(#[from] ApiError),
+    #[error("resumable uploads: {0}")]
+    Uploads(String),
 }
 
 impl From<tokio_postgres::Error> for SweepError {
@@ -69,6 +71,7 @@ async fn run(state: &AppState) -> Result<(), SweepError> {
     let store = Store::new(&state.config.storage.root);
     store.sweep(STALE_UPLOAD_AGE).await?;
     store.purge_quarantine(QUARANTINE_AGE).await?;
+    tus::expire(state, &store).await.map_err(|err| SweepError::Uploads(err.message().to_owned()))?;
     let moved = collect_orphans(state, ORPHAN_AGE).await?;
     if moved > 0 {
         tracing::warn!(moved, "moved files without an object to quarantine");

@@ -27,6 +27,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!("0007_automation"),
     migration!("0008_vault"),
     migration!("0009_identity_extra"),
+    migration!("0010_storage_extra"),
 ];
 
 /// Arbitrary but fixed key: serializes concurrent runners.

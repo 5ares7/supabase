@@ -33,6 +33,7 @@ qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 rand = "0.10.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 rust-embed = { version = "8.14.0", features = ["mime-guess"] }
+rustix = { version = "1.1.7", features = ["fs"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha1 = "0.11.0"

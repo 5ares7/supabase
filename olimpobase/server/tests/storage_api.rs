@@ -678,7 +678,7 @@ async fn readers_wait_for_a_writer_of_the_same_key() {
 #[tokio::test]
 async fn out_of_scope_features_say_so() {
     let h = harness().await;
-    for uri in ["/storage/v1/render/image/public/b/x.png", "/storage/v1/upload/resumable", "/storage/v1/s3/b"] {
+    for uri in ["/storage/v1/render/image/public/b/x.png", "/storage/v1/s3/b"] {
         let r = h.get(uri, Some(&h.service)).await;
         assert_eq!((r.status, r.text("error")), (StatusCode::NOT_IMPLEMENTED, "not_implemented"), "{uri}");
     }

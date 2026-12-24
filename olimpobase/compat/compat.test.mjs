@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { createClient } from '@supabase/supabase-js'
+import * as tus from 'tus-js-client'
 
 const { URL: url, ANON_KEY, SERVICE_KEY } = process.env
 const options = { auth: { persistSession: false, autoRefreshToken: false } }
@@ -130,6 +131,67 @@ test('storage: private files, links, listing and removal', async () => {
   ok(await mine.move(`${ana.id}/directo.txt`, `${ana.id}/movido.txt`))
   assert.equal(ok(await mine.remove([path, `${ana.id}/movido.txt`])).length, 2)
   ok(await admin.storage.deleteBucket(bucket))
+})
+
+const resumable = (endpoint, headers, metadata, body, extra = {}) =>
+  new Promise((resolve, reject) => {
+    const upload = new tus.Upload(Buffer.from(body), {
+      endpoint: `${url}/storage/v1/upload/resumable${endpoint}`,
+      headers: { apikey: ANON_KEY, ...headers },
+      metadata,
+      chunkSize: 5,
+      retryDelays: null,
+      storeFingerprintForResuming: false,
+      onError: reject,
+      onSuccess: () => resolve(upload),
+      ...extra,
+    })
+    upload.start()
+  })
+
+test('storage: resumable uploads with tus-js-client', async (t) => {
+  const bucket = `compat-tus-${run}`
+  ok(await admin.storage.createBucket(bucket, { public: false }))
+  t.after(async () => {
+    ok(await admin.storage.emptyBucket(bucket))
+    ok(await admin.storage.deleteBucket(bucket))
+  })
+  const mine = ana.client.storage.from(bucket)
+  const token = ok(await ana.client.auth.getSession()).session.access_token
+  const describe = (objectName) => ({ bucketName: bucket, objectName, contentType: 'text/plain', cacheControl: '3600' })
+  const path = `${ana.id}/año resumible.txt`
+  const auth = { authorization: `Bearer ${token}` }
+
+  // Several chunks, resumed after the client gives up half way.
+  let interrupted
+  await new Promise((resolve, reject) => {
+    interrupted = new tus.Upload(Buffer.from('uno dos tres cuatro'), {
+      endpoint: `${url}/storage/v1/upload/resumable`,
+      headers: { apikey: ANON_KEY, ...auth },
+      metadata: describe(path),
+      chunkSize: 5,
+      retryDelays: null,
+      storeFingerprintForResuming: false,
+      onError: reject,
+      onChunkComplete: (_chunk, accepted) => accepted >= 10 && interrupted.abort().then(resolve, reject),
+      onSuccess: () => reject(new Error('finished before it could be aborted')),
+    })
+    interrupted.start()
+  })
+  assert.notEqual((await mine.download(path)).error, null)
+  await resumable('', auth, describe(path), 'uno dos tres cuatro', { uploadUrl: interrupted.url })
+  assert.equal(await ok(await mine.download(path)).text(), 'uno dos tres cuatro')
+  assert.equal(ok(await mine.info(path)).contentType, 'text/plain')
+
+  await assert.rejects(resumable('', auth, describe(path), 'otra'), /409/)
+  await resumable('', { ...auth, 'x-upsert': 'true' }, describe(path), 'otra', { uploadDataDuringCreation: true })
+  assert.equal(await ok(await mine.download(path)).text(), 'otra')
+  await assert.rejects(resumable('', auth, describe(`${beto.id}/ajeno.txt`), 'x'), /403/)
+
+  const signed = `${ana.id}/firmado.txt`
+  const { token: grant } = ok(await mine.createSignedUploadUrl(signed))
+  await resumable('/sign', { 'x-signature': grant }, describe(signed), 'por firma')
+  assert.equal(await ok(await mine.download(signed)).text(), 'por firma')
 })
 
 test('realtime: messages, presence and only the changes each user may see', async () => {

@@ -9,7 +9,10 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use tokio::{fs, io::AsyncWriteExt};
+use tokio::{
+    fs,
+    io::{AsyncReadExt, AsyncWriteExt},
+};
 use uuid::Uuid;
 
 use super::error::StorageError;
@@ -87,6 +90,57 @@ impl Store {
         let path = self.tmp().join(Uuid::new_v4().to_string());
         let file = fs::OpenOptions::new().write(true).create_new(true).open(&path).await?;
         Ok(Incoming { path, file, hasher: Sha256::new(), size: 0, limit })
+    }
+
+    /// Partial files of resumable and multipart uploads. They live apart from
+    /// `tmp`, whose sweep would reclaim an upload that is merely slow.
+    pub fn partials(&self) -> PathBuf {
+        self.root.join("partial")
+    }
+
+    pub fn partial(&self, upload: Uuid) -> PathBuf {
+        self.partials().join(upload.to_string())
+    }
+
+    /// Start an empty partial file.
+    pub async fn create_partial(&self, upload: Uuid) -> Result<(), StorageError> {
+        fs::create_dir_all(self.partials()).await?;
+        fs::OpenOptions::new().write(true).create_new(true).open(self.partial(upload)).await?;
+        Ok(())
+    }
+
+    /// Best effort removal of a partial file.
+    pub async fn remove_partial(&self, upload: Uuid) {
+        match fs::remove_file(self.partial(upload)).await {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => tracing::warn!(%err, %upload, "could not remove partial upload"),
+        }
+    }
+
+    /// Stage a complete file received in pieces. The stage is a second name for
+    /// it, so a refused commit leaves the source ready for another attempt.
+    pub async fn adopt(&self, source: &Path) -> Result<Received, StorageError> {
+        fs::create_dir_all(self.tmp()).await?;
+        let path = self.tmp().join(Uuid::new_v4().to_string());
+        fs::hard_link(source, &path).await?;
+        let file = fs::File::open(&path).await?;
+        let mut incoming = Incoming { path, file, hasher: Sha256::new(), size: 0, limit: u64::MAX };
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            let read = incoming.file.read(&mut buffer).await?;
+            if read == 0 {
+                break;
+            }
+            incoming.hasher.update(&buffer[..read]);
+            incoming.size += read as u64;
+        }
+        incoming.finish().await
+    }
+
+    /// Remove partial files older than `age`, left by a crash.
+    pub async fn sweep_partials(&self, age: Duration) -> io::Result<()> {
+        remove_older(&self.partials(), age).await
     }
 
     /// Atomically move a received file into place.

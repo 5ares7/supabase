@@ -14,6 +14,7 @@ mod serve;
 mod signed;
 mod sweep;
 mod transfer;
+mod tus;
 mod upload;
 mod validate;
 
@@ -31,6 +32,7 @@ use self::error::StorageError;
 use crate::AppState;
 
 pub use sweep::{SweepError, collect_orphans, spawn};
+pub use tus::discovery as tus_discovery;
 
 pub fn router(state: &AppState) -> Router<AppState> {
     // Uploads enforce their own size and idle limits while streaming.
@@ -40,6 +42,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
             "/object/{bucket}/{*path}",
             get(objects::download).post(upload::create).put(upload::replace).delete(objects::remove_one),
         )
+        .merge(tus::router())
         .layer(DefaultBodyLimit::disable());
 
     let timeout = TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, state.config.request_timeout);
@@ -60,8 +63,6 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .route("/object/sign/{bucket}", post(signed::create_many))
         .route("/object/sign/{bucket}/{*path}", get(signed::download).post(signed::create))
         .route("/render/image/{*rest}", any(unsupported))
-        .route("/upload/resumable", any(unsupported))
-        .route("/upload/resumable/{*rest}", any(unsupported))
         .route("/s3/{*rest}", any(unsupported))
         .layer(timeout);
 
@@ -69,7 +70,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
 }
 
 async fn unsupported() -> StorageError {
-    StorageError::not_implemented("Image transformation, resumable uploads and S3 are not supported")
+    StorageError::not_implemented("Image transformation and S3 are not supported")
 }
 
 fn body<T: DeserializeOwned>(bytes: &Bytes) -> Result<T, StorageError> {
