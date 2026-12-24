@@ -18,7 +18,9 @@ use super::{
     respond::{self, Page},
 };
 use crate::{
-    AppState, db,
+    AppState,
+    auth::AuthContext,
+    db,
     error::ApiError,
     schema::{Function, Returns, SchemaCache},
     sql::{qualified, quote_ident},
@@ -156,7 +158,9 @@ pub async fn get(
     }
     let arguments = query_arguments(target, &pairs);
     let query = Query::parse(pairs.iter().filter(|p| !names.contains(p.0.as_str())))?;
-    invoke(&state, &auth, &cache, target, Arguments::Named(arguments), &query, &headers, true).await
+    let invocation =
+        Invocation { auth, function: target, arguments: Arguments::Named(arguments), query, read_only: true };
+    invoke(&state, &cache, &headers, invocation).await
 }
 
 pub async fn post(
@@ -185,26 +189,31 @@ pub async fn post(
         Arguments::Named(values)
     };
     let query = Query::parse(&query::pairs(raw.as_deref()))?;
-    let read_only = !target.volatile;
-    invoke(&state, &auth, &cache, target, arguments, &query, &headers, read_only).await
+    let invocation = Invocation { auth, function: target, arguments, query, read_only: !target.volatile };
+    invoke(&state, &cache, &headers, invocation).await
 }
 
-#[allow(clippy::too_many_arguments, reason = "the pieces of one request, used once per verb")]
+/// One resolved call, ready to run.
+struct Invocation<'a> {
+    auth: AuthContext,
+    function: &'a Function,
+    arguments: Arguments,
+    query: Query,
+    read_only: bool,
+}
+
 async fn invoke(
     state: &AppState,
-    auth: &crate::auth::AuthContext,
     cache: &SchemaCache,
-    function: &Function,
-    arguments: Arguments,
-    query: &Query,
     headers: &HeaderMap,
-    read_only: bool,
+    invocation: Invocation<'_>,
 ) -> Result<Response, ApiError> {
+    let Invocation { auth, function, arguments, ref query, read_only } = invocation;
     let mut renderer = Renderer::new(cache, query, state.config.max_rows);
     let request = PageRequest::new(headers, query, state.config.max_rows);
     let (arguments, call) = call(function, arguments, &mut renderer.binds);
     let mut client = state.pool.get().await?;
-    let tx = db::begin(&mut client, auth, read_only, state.config.statement_timeout).await?;
+    let tx = db::begin(&mut client, &auth, read_only, state.config.statement_timeout).await?;
 
     let response = match &function.returns {
         Returns::Void => {

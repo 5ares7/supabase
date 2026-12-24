@@ -8,12 +8,16 @@ use axum::{
     http::{Method, StatusCode},
 };
 use serde_json::{Value, json};
-use support::{USER_A, USER_B, get, rows, send, service, token, user};
+use support::{USER_A, USER_B, get, rows, send, token, user};
 
 const DB: &str = "ob_test_embed";
 
 async fn app() -> Router {
     common::router(DB, include_str!("embed_fixtures.sql"), common::config(DB)).await
+}
+
+fn service() -> String {
+    token("service_role", None)
 }
 
 fn anon() -> String {

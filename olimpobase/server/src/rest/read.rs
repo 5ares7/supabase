@@ -111,10 +111,10 @@ async fn estimated_total(
     let filters = renderer.filters(source.relation, "_t0", &[], &query.select, &[], &level)?;
     let sql = format!("explain (format json) select 1 from {} as _t0{filters}", source.from);
     let plan: serde_json::Value = tx.query_one(&sql, &renderer.binds.as_sql()).await?.get(0);
-    let planned = plan[0]["Plan"]["Plan Rows"].as_f64().unwrap_or_default();
-    // The planner reports whole rows; the cast cannot lose a meaningful part.
-    #[allow(clippy::cast_possible_truncation, reason = "row estimates are far below 2^63")]
-    let planned = planned as i64;
+    let planned = plan[0]["Plan"]["Plan Rows"].as_i64().ok_or_else(|| {
+        tracing::error!("the query plan has no row estimate");
+        ApiError::Internal
+    })?;
     Ok(planned.max(exact))
 }
 

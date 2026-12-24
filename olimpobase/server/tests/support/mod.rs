@@ -1,5 +1,4 @@
 //! HTTP helpers shared by the REST tests.
-#![allow(dead_code, reason = "each test binary uses a different subset")]
 
 use axum::{
     Router,
@@ -22,10 +21,6 @@ pub fn token(role: &str, sub: Option<&str>) -> String {
 
 pub fn user(sub: &str) -> String {
     token("authenticated", Some(sub))
-}
-
-pub fn service() -> String {
-    token("service_role", None)
 }
 
 pub struct Reply {
