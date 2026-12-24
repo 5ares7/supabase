@@ -30,6 +30,19 @@ impl IpRateLimiter {
         Self { limiter, trust_proxy_headers }
     }
 
+    /// A limiter for expensive or guessable operations, counted per minute.
+    /// Zero is treated as one, so a mistaken setting never disables the limit.
+    pub fn per_minute(per_minute: u32, trust_proxy_headers: bool) -> Self {
+        let per_minute = NonZeroU32::new(per_minute).unwrap_or(NonZeroU32::MIN);
+        let limiter = Arc::new(RateLimiter::keyed(Quota::per_minute(per_minute)));
+        Self { limiter, trust_proxy_headers }
+    }
+
+    /// Count this request against its client's bucket.
+    pub fn allows(&self, req: &Request) -> bool {
+        self.limiter.check_key(&self.client_ip(req)).is_ok()
+    }
+
     /// Periodically drop idle buckets so memory stays bounded.
     pub fn spawn_cleanup(&self) {
         let limiter = Arc::clone(&self.limiter);
