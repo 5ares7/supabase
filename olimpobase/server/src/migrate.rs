@@ -24,6 +24,8 @@ const MIGRATIONS: &[Migration] = &[
     migration!("0004_realtime"),
     migration!("0005_panel"),
     migration!("0006_functions"),
+    migration!("0007_automation"),
+    migration!("0008_vault"),
     migration!("0009_identity_extra"),
 ];
 
@@ -36,6 +38,12 @@ pub enum MigrateError {
     Database { context: String, source: tokio_postgres::Error },
     #[error("migration {0} was modified after being applied")]
     Modified(&'static str),
+    #[error(
+        "the vault key file {0} is missing from the Postgres data directory but secrets exist; restore it from backup"
+    )]
+    VaultKeyMissing(String),
+    #[error("could not create the vault key file {0} in the Postgres data directory")]
+    VaultKey(String),
 }
 
 fn database(context: impl Into<String>) -> impl FnOnce(tokio_postgres::Error) -> MigrateError {
@@ -86,5 +94,46 @@ async fn apply(client: &mut tokio_postgres::Client) -> Result<Vec<&'static str>,
         tx.commit().await.map_err(database(format!("commit {}", migration.name)))?;
         applied.push(migration.name);
     }
+    ensure_vault_key(client).await?;
     Ok(applied)
+}
+
+/// Create the key of `vault` in the data directory when it does not exist. An
+/// existing file is never replaced, and none is created while there are secrets
+/// that a new key could not read.
+async fn ensure_vault_key(client: &tokio_postgres::Client) -> Result<(), MigrateError> {
+    let row = client
+        .query_one(
+            "select f, pg_stat_file(f, true) is distinct from null, exists (select from vault.secrets) \
+             from olimpo_vault.key_file() f",
+            &[],
+        )
+        .await
+        .map_err(database("look for the vault key"))?;
+    let (file, exists, has_secrets): (String, bool, bool) = (row.get(0), row.get(1), row.get(2));
+    if exists {
+        return Ok(());
+    }
+    if has_secrets {
+        return Err(MigrateError::VaultKeyMissing(file));
+    }
+    // The name goes into a shell command run by Postgres.
+    if !file.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.') {
+        return Err(MigrateError::VaultKey(file));
+    }
+    // Written aside and linked into place: `ln` never replaces an existing
+    // file, and no reader sees a partial key. `COPY TO` alone cannot set 0600.
+    client
+        .batch_execute(&format!(
+            "copy (select encode(extensions.gen_random_bytes(32), 'hex')) to program \
+             'umask 077; cat > {file}.tmp.$$ && sync {file}.tmp.$$ && ln {file}.tmp.$$ {file}; rm -f {file}.tmp.$$'"
+        ))
+        .await
+        .map_err(database("create the vault key"))?;
+    let created: bool = client
+        .query_one("select pg_stat_file($1, true) is distinct from null", &[&file])
+        .await
+        .map_err(database("check the vault key"))?
+        .get(0);
+    if created { Ok(()) } else { Err(MigrateError::VaultKey(file)) }
 }

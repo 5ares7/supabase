@@ -12,7 +12,7 @@ export class ApiFailure extends Error {
 }
 
 const expired = new Set<() => void>()
-/** Called when the server says the session is over. */
+/** Called when the panel session is over, not when a service answers 401. */
 export function onExpired(listener: () => void) {
   expired.add(listener)
   return () => void expired.delete(listener)
@@ -36,7 +36,7 @@ export async function panel<T>(path: string, init: RequestInit = {}): Promise<T>
   } catch {
     throw new ApiFailure('No hay conexión con el servidor', 0)
   }
-  if (res.status === 401 && path !== 'login') expired.forEach((listener) => listener())
+  if (res.headers.has('x-panel-session-ended')) expired.forEach((listener) => listener())
   if (!res.ok) throw await failure(res)
   if (res.status === 204) return undefined as T
   const type = res.headers.get('content-type') ?? ''

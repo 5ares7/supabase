@@ -158,7 +158,7 @@ function FileDialog({ bucket, path, item, onClose }: { bucket: Bucket; path: str
           const { url } = await panel<{ url: string }>('keys')
           if (bucket.public) return setLink(`${url}/storage/v1/object/public/${file}`)
           const signed = await service<{ signedURL: string }>(`storage/v1/object/sign/${file}`, json('POST', { expiresIn: 86_400 }))
-          setLink(`${url}/storage/v1${signed.signedURL}`)
+          setLink(new URL(`${url}/storage/v1${signed.signedURL}`).href)
         })}><Link2 size={15} />{bucket.public ? 'Ver dirección pública' : 'Crear enlace por 24 horas'}</Button>
       </div>
       {link && <div className="spread"><code className="block grow">{link}</code><CopyButton value={link} /></div>}

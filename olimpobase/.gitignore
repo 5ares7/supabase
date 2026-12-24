@@ -8,3 +8,4 @@ node_modules/
 /panel/dist/
 /data
 server/data
+/dist/

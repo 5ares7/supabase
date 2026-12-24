@@ -6,11 +6,13 @@
 //! user request runs under a Postgres role with Row Level Security.
 
 pub mod auth;
+pub mod automation;
 pub mod config;
 pub mod crypto;
 pub mod db;
 pub mod error;
 pub mod functions;
+pub mod graphql;
 pub mod identity;
 pub mod listen;
 pub mod logs;
@@ -43,6 +45,7 @@ use tower_http::{
     limit::RequestBodyLimitLayer,
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
     sensitive_headers::SetSensitiveRequestHeadersLayer,
+    set_header::SetResponseHeaderLayer,
     timeout::TimeoutLayer,
     trace::TraceLayer,
 };
@@ -63,6 +66,7 @@ pub struct Inner {
     pub realtime: realtime::Hub,
     pub logs: logs::Recorder,
     pub functions: functions::Runtime,
+    pub graphql: graphql::Cache,
     schema: RwLock<Arc<SchemaCache>>,
 }
 
@@ -91,6 +95,7 @@ impl AppState {
         Ok(Self(Arc::new(Inner {
             logs: logs::Recorder::new(admin_pool.clone(), config.trust_proxy_headers),
             functions: functions::Runtime::default(),
+            graphql: graphql::Cache::default(),
             realtime: realtime::Hub::new(&config.realtime),
             config,
             pool,
@@ -111,7 +116,7 @@ impl AppState {
     }
 }
 
-fn build_pool(url: &str, size: usize) -> Result<Pool, ApiError> {
+pub(crate) fn build_pool(url: &str, size: usize) -> Result<Pool, ApiError> {
     let pg_config: tokio_postgres::Config = url.parse().map_err(|err| {
         tracing::error!(error = %err, "invalid database connection string");
         ApiError::Internal
@@ -171,6 +176,7 @@ pub fn router(state: AppState) -> Router {
         .merge(rest::router(&state))
         .merge(identity::router(&state))
         .merge(pgapi::router(&state))
+        .merge(graphql::router(&state))
         .layer(body_limit())
         .layer(timeout);
     // Storage streams large bodies and realtime holds connections open, so
@@ -189,6 +195,10 @@ pub fn router(state: AppState) -> Router {
         .fallback(rest::not_found)
         .layer(middleware::from_fn_with_state(state.logs.clone(), logs::middleware))
         .layer(cors(&state.config))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
         .layer(CatchPanicLayer::new())
         // Only the path is recorded: query strings carry one-time and signed
         // URL tokens.

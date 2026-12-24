@@ -99,3 +99,29 @@ Códigos: `invalid_credentials`, `user_already_exists`, `email_not_confirmed`, `
   (`{clave:{metas:[{phx_ref,...}]}}`) y `presence_diff` (`{joins,leaves}`).
 - `heartbeat` en el topic `phoenix` cada 25 s → `phx_reply` `ok`. `access_token` renueva el JWT del
   canal. `phx_leave` → `phx_reply` `ok` + `phx_close`.
+
+## 5. Automatización (`cron`, `net`, `supabase_functions`, `pgmq`)
+
+Solo `postgres` y `service_role` tienen permisos. El trabajo fuera de la base lo hace el servidor, con `OB_ADMIN_DATABASE_URL`; sin esa variable no se ejecutan tareas ni se envían peticiones.
+
+- `cron.schedule`, `cron.alter_job`, `cron.unschedule`, `cron.job`, `cron.job_run_details`. Horario en UTC: cinco campos, `$` (último día del mes) o `N seconds` (1 a 59, alineado al reloj). Solo en la base actual.
+- Una tarea corre con los permisos de su `username`. Si no es superusuario, el servidor abre una sesión autenticada con un rol `olimpo_cron_<hash>` que solo puede iniciar sesión mientras se abre la conexión; `pg_hba.conf` debe admitir contraseña para ese rol desde el servidor. Límite de una hora por ejecución.
+- `net.http_get|http_post|http_delete` envían al confirmarse la transacción, como máximo una vez. Se siguen hasta 5 redirecciones `http`/`https`. Se rechazan direcciones link-local y de metadatos; las redes privadas están permitidas. Respuesta máxima 5 MiB; se conservan 6 horas. No usa proxy HTTP y solo confía en autoridades públicas.
+- `supabase_functions.http_request(url, método, cabeceras, parámetros, timeout_ms)` como disparador `after ... for each row`.
+- `pgmq.*` y los envoltorios `pgmq_public.*`. Para usarlos desde `supabase-js`, añada `pgmq_public` a `OB_DB_SCHEMA`.
+
+## 6. Secretos (`vault`)
+
+`vault.create_secret`, `vault.update_secret` (un argumento nulo no cambia nada), `vault.secrets` y la vista `vault.decrypted_secrets`, solo para `postgres` y `service_role`. Cifrado AES-256-CBC con HMAC-SHA-256 sobre el identificador de la fila, el de la llave, el nonce y el texto cifrado.
+
+La llave **no está en la base**: es `olimpo_vault.key` (0600) en el directorio de datos de Postgres. La crea `olimpobase migrate` si falta y nunca la reemplaza; si falta y hay secretos, `migrate` y las lecturas fallan. **Un respaldo sin ese archivo no permite descifrar los secretos.** `olimpobase-ctl respaldar` y `restaurar` lo incluyen; las copias propias de la base deben guardarlo aparte y protegido. Varias bases del mismo clúster comparten la llave.
+
+## 7. GraphQL (`/graphql/v1`)
+
+`POST` con `{query, variables, operationName}`; `GET` con los mismos parámetros (sin mutaciones: 405). Misma transacción, rol, claims y RLS que REST. Las respuestas con errores son HTTP 200 `{"data": null, "errors": [{"message": ...}]}`; un token inválido es 401. El esquema se construye por rol con sus privilegios y se renueva al recargar la caché tras un DDL.
+
+Como `pg_graphql`: solo tablas con clave primaria (las vistas con `@graphql({"primary_key_columns": [...]})`), nombres sin inflexión salvo `inflect_names`, colecciones con `first/last/before/after/offset/filter/orderBy`, 30 filas por defecto (`max_rows`), `totalCount` por directiva, `nodeId`/`node`, relaciones en ambos sentidos (`foreign_keys`, `local_name`, `foreign_name`), `insertInto…`, `update…`, `deleteFrom…` con `atMost` (1 por defecto) y funciones como campos (`stable`/`immutable` en `Query`, el resto en `Mutation`). Cada campo raíz es una sola sentencia SQL.
+
+Diferencias: la introspección está siempre activa; no hay `aggregate`; no se ordena por columnas JSON ni arrays; un `null` explícito en un filtro no coincide con nada; los cursores son opacos y no intercambiables con los de `pg_graphql`. Las funciones sobrecargadas, variádicas, `void` o con argumentos compuestos o enumerados no se exponen.
+
+Límites: 100 kB de consulta, 64 niveles de paréntesis, 16 de selección, 5000 campos y fragmentos expandidos.

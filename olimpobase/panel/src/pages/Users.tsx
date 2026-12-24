@@ -1,6 +1,6 @@
 import { useDeferredValue, useState } from 'react'
 import { json, lit, service, sql } from '../api'
-import { count, when } from '../format'
+import { count, toDate, when } from '../format'
 import { useLoad } from '../hooks'
 import { Area, Button, Check, Confirm, CopyButton, Dialog, Input, Page, Ready, Select, Table, Tag, useAction, useToast } from '../ui'
 
@@ -18,7 +18,7 @@ interface User {
   user: unknown
 }
 const PAGE = 50
-const banned = (u: User) => u.banned_until !== null && new Date(u.banned_until.replace(' ', 'T')) > new Date()
+const banned = (u: User) => u.banned_until !== null && toDate(u.banned_until) > new Date()
 
 export function UsersPage() {
   const [search, setSearch] = useState('')

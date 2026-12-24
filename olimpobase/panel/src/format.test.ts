@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { bytes, cell, csv, when } from './format'
+import { bytes, cell, csv, toDate, when } from './format'
 
 test('sizes', () => {
   expect(bytes(0)).toBe('0 B')
@@ -11,6 +11,7 @@ test('sizes', () => {
 test('dates as Postgres prints them', () => {
   expect(when(null)).toBe('')
   expect(when('2026-03-05 12:00:00.123456+00')).toMatch(/2026/)
+  expect(toDate('2126-03-05 12:00:00.5+00').getUTCFullYear()).toBe(2126)
   expect(when('infinity')).toBe('infinity')
 })
 

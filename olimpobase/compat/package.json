@@ -1,0 +1,7 @@
+{
+  "name": "olimpobase-compat",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test compat.test.mjs" },
+  "dependencies": { "@supabase/supabase-js": "2.104.1" }
+}

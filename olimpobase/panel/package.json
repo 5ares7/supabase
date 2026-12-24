@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run src",
+    "e2e": "node --test e2e/panel.test.mjs"
   },
   "dependencies": {
     "@codemirror/lang-javascript": "6.2.5",
