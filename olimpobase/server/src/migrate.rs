@@ -17,8 +17,13 @@ macro_rules! migration {
     };
 }
 
-const MIGRATIONS: &[Migration] =
-    &[migration!("0001_core"), migration!("0002_identity"), migration!("0003_storage"), migration!("0004_realtime")];
+const MIGRATIONS: &[Migration] = &[
+    migration!("0001_core"),
+    migration!("0002_identity"),
+    migration!("0003_storage"),
+    migration!("0004_realtime"),
+    migration!("0005_panel"),
+];
 
 /// Arbitrary but fixed key: serializes concurrent runners.
 const LOCK_KEY: i64 = 0x6f6c_696d_706f;

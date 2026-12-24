@@ -44,18 +44,23 @@ impl IpRateLimiter {
     }
 
     fn client_ip(&self, req: &Request) -> IpAddr {
-        if self.trust_proxy_headers
-            && let Some(ip) = req
-                .headers()
-                .get("x-forwarded-for")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.rsplit(',').next())
-                .and_then(|v| v.trim().parse().ok())
-        {
-            return ip;
-        }
-        req.extensions().get::<ConnectInfo<SocketAddr>>().map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |c| c.0.ip())
+        client_ip(req, self.trust_proxy_headers)
     }
+}
+
+/// Address of the caller, honoring the trusted proxy when there is one.
+pub fn client_ip(req: &Request, trust_proxy_headers: bool) -> IpAddr {
+    if trust_proxy_headers
+        && let Some(ip) = req
+            .headers()
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .and_then(|v| v.trim().parse().ok())
+    {
+        return ip;
+    }
+    req.extensions().get::<ConnectInfo<SocketAddr>>().map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |c| c.0.ip())
 }
 
 /// Take one request from the client's quota.

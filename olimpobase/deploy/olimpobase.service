@@ -1,0 +1,32 @@
+[Unit]
+Description=Olimpobase backend platform
+Documentation=https://github.com/5ares7/supabase/tree/master/olimpobase
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+User=olimpobase
+Group=olimpobase
+EnvironmentFile=/etc/olimpobase/olimpobase.env
+WorkingDirectory=/var/lib/olimpobase
+ExecStartPre=/usr/local/bin/olimpobase migrate
+ExecStart=/usr/local/bin/olimpobase serve
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+UMask=0077
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/olimpobase
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

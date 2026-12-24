@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Operación de Olimpobase dentro de su contenedor. Ver MANUAL.md.
+set -euo pipefail
+umask 077
+
+ENV_FILE=/etc/olimpobase/olimpobase.env
+DATOS=/var/lib/olimpobase
+COPIAS="${OB_BACKUP_DIR:-/var/backups/olimpobase}"
+CONSERVAR=7
+
+falla() { echo "ERROR: $*" >&2; exit 1; }
+valor() { sed -n "s/^$1=//p" "$ENV_FILE"; }
+como_pg() { runuser -u postgres -- "$@"; }
+
+esperar() {
+  for _ in $(seq 30); do
+    OB_BIND_ADDR=$(valor OB_BIND_ADDR) /usr/local/bin/olimpobase healthcheck 2>/dev/null && return 0
+    sleep 1
+  done
+  return 1
+}
+
+llave() {
+  case "${1:-}" in anon | service_role) ;; *) falla 'uso: olimpobase-ctl llave anon|service_role' ;; esac
+  # Diez años, como las llaves de proyecto del original.
+  (cd / && OB_JWT_SECRET=$(valor OB_JWT_SECRET) /usr/local/bin/olimpobase token --role "$1" --days 3650)
+}
+
+respaldar() {
+  local marca destino
+  marca=$(date +%Y%m%d-%H%M%S)
+  destino="$COPIAS/$marca"
+  install -d -m 0700 "$COPIAS" "$destino.parcial"
+  # Primero la base y luego los archivos: un archivo de más es inofensivo, uno
+  # de menos no.
+  como_pg pg_dump -Fc olimpobase > "$destino.parcial/base.dump"
+  pg_restore --list "$destino.parcial/base.dump" > /dev/null
+  tar -C "$DATOS" -czf "$destino.parcial/storage.tar.gz" storage
+  cp -p "$ENV_FILE" "$destino.parcial/olimpobase.env"
+  (cd "$destino.parcial" && sha256sum base.dump storage.tar.gz olimpobase.env > SHA256SUMS)
+  mv "$destino.parcial" "$destino"
+  find "$COPIAS" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9]{8}-[0-9]{6}' |
+    sort | head -n "-$CONSERVAR" | xargs -r rm -rf --
+  echo "respaldo: $destino"
+}
+
+restaurar() {
+  local origen="${1:-}"
+  [ -f "$origen/base.dump" ] || falla "uso: olimpobase-ctl restaurar $COPIAS/<fecha>"
+  (cd "$origen" && sha256sum -c --quiet SHA256SUMS) || falla 'el respaldo está dañado'
+  local nueva=olimpobase_restaurada
+  como_pg dropdb --if-exists "$nueva"
+  como_pg createdb -E UTF8 -T template0 "$nueva"
+  # Se restaura aparte: si algo falla, la base actual sigue intacta.
+  como_pg pg_restore --exit-on-error --single-transaction -d "$nueva" < "$origen/base.dump"
+  systemctl stop olimpobase
+  local fecha; fecha=$(date +%Y%m%d%H%M%S)
+  como_pg psql -Xq -v ON_ERROR_STOP=1 <<SQL
+select pg_terminate_backend(pid) from pg_stat_activity where datname in ('olimpobase', '$nueva') \g /dev/null
+alter database olimpobase rename to olimpobase_previa_$fecha;
+alter database $nueva rename to olimpobase;
+alter database olimpobase set search_path = "\$user", public, extensions;
+SQL
+  mv "$DATOS/storage" "$DATOS/storage_previa_$fecha"
+  tar -C "$DATOS" -xzpf "$origen/storage.tar.gz"
+  systemctl start olimpobase
+  esperar || falla 'el servicio no respondió tras restaurar'
+  echo "restaurado. La versión anterior quedó en olimpobase_previa_$fecha y storage_previa_$fecha"
+}
+
+estado() {
+  printf 'servicio:    %s\n' "$(systemctl is-active olimpobase || true)"
+  printf 'postgresql:  %s\n' "$(como_pg psql -XAtc 'show server_version')"
+  printf 'migraciones: %s\n' "$(como_pg psql -XAtd olimpobase -c 'select count(*) from olimpo.migrations')"
+  printf 'dirección:   %s\n' "$(valor OB_EXTERNAL_URL)"
+  printf 'respaldos:   %s\n' "$(find "$COPIAS" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
+  printf 'credenciales: olimpobase-ctl credenciales\n'
+}
+
+credenciales() {
+  printf 'panel:        %s\nusuario:      %s\ncontraseña:   %s\n' \
+    "$(valor OB_EXTERNAL_URL)" "$(valor OB_PANEL_USER)" "$(valor OB_PANEL_PASSWORD)"
+  printf 'anon:         %s\nservice_role: %s\n' "$(llave anon)" "$(llave service_role)"
+}
+
+[ "$(id -u)" = 0 ] || falla 'hay que ejecutarlo como root'
+case "${1:-}" in
+  estado) estado ;;
+  respaldar) respaldar ;;
+  restaurar) restaurar "${2:-}" ;;
+  llave) llave "${2:-}" ;;
+  credenciales) credenciales ;;
+  esperar) esperar ;;
+  *) echo 'uso: olimpobase-ctl estado|respaldar|restaurar <carpeta>|credenciales|llave <anon|service_role>' >&2; exit 2 ;;
+esac

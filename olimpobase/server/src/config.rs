@@ -10,8 +10,8 @@ use crate::error::ConfigError;
 /// Minimum accepted length, in bytes, for the HS256 signing secret.
 pub const MIN_JWT_SECRET_LEN: usize = 32;
 
-/// The dashboard runs SQL as a superuser: a guessable password is not an option.
-pub const MIN_DASHBOARD_PASSWORD_LEN: usize = 16;
+/// The panel runs SQL as a superuser: a guessable password is not an option.
+pub const MIN_PANEL_PASSWORD_LEN: usize = 16;
 
 #[derive(Clone)]
 pub struct Config {
@@ -40,8 +40,8 @@ pub struct Config {
     pub admin_database_url: Option<String>,
     /// Expose `/pg/query` (arbitrary SQL for the dashboard, `service_role` only).
     pub sql_api_enabled: bool,
-    /// Web dashboard served behind HTTP Basic authentication.
-    pub dashboard: Option<DashboardConfig>,
+    /// Web administration panel. Absent means the panel is not served.
+    pub panel: Option<PanelConfig>,
     /// Public base URL of this server, without trailing slash.
     pub external_url: String,
     pub auth: AuthConfig,
@@ -49,11 +49,9 @@ pub struct Config {
     pub realtime: RealtimeConfig,
 }
 
-/// The dashboard has no login of its own, so credentials are mandatory.
+/// Single administrator account of the web panel.
 #[derive(Clone)]
-pub struct DashboardConfig {
-    /// Internal origin, e.g. `http://127.0.0.1:3000`.
-    pub upstream: String,
+pub struct PanelConfig {
     pub username: String,
     pub password: String,
 }
@@ -152,7 +150,7 @@ impl Config {
             cors_origins: vec![],
             admin_database_url: None,
             sql_api_enabled: false,
-            dashboard: None,
+            panel: None,
             external_url: "http://127.0.0.1:8080".into(),
             auth: AuthConfig {
                 site_url: "http://127.0.0.1:3000".into(),
@@ -193,14 +191,10 @@ impl Config {
             cors_origins: list("OB_CORS_ORIGINS"),
             admin_database_url: var("OB_ADMIN_DATABASE_URL"),
             sql_api_enabled: parsed("OB_SQL_API_ENABLED", false)?,
-            dashboard: match var("OB_DASHBOARD_UPSTREAM") {
-                None => None,
-                Some(upstream) => Some(DashboardConfig {
-                    upstream: upstream.trim_end_matches('/').to_owned(),
-                    username: required("OB_DASHBOARD_USER")?,
-                    password: required("OB_DASHBOARD_PASSWORD")?,
-                }),
-            },
+            panel: var("OB_PANEL_PASSWORD").map(|password| PanelConfig {
+                username: var("OB_PANEL_USER").unwrap_or_else(|| "admin".into()),
+                password,
+            }),
             external_url: url("OB_EXTERNAL_URL", "http://127.0.0.1:8080"),
             auth: AuthConfig {
                 site_url: url("OB_SITE_URL", "http://127.0.0.1:3000"),
@@ -251,8 +245,11 @@ impl Config {
         if self.auth.rate_limit_per_minute == 0 {
             return Err(ConfigError::Invalid("OB_AUTH_RATE_LIMIT_PER_MINUTE"));
         }
-        if self.dashboard.as_ref().is_some_and(|d| d.password.len() < MIN_DASHBOARD_PASSWORD_LEN) {
-            return Err(ConfigError::Invalid("OB_DASHBOARD_PASSWORD"));
+        if self.panel.as_ref().is_some_and(|d| d.password.len() < MIN_PANEL_PASSWORD_LEN) {
+            return Err(ConfigError::Invalid("OB_PANEL_PASSWORD"));
+        }
+        if self.panel.is_some() && !self.sql_api_enabled {
+            return Err(ConfigError::Invalid("OB_SQL_API_ENABLED"));
         }
         if self.sql_api_enabled && self.admin_database_url.is_none() {
             return Err(ConfigError::Missing("OB_ADMIN_DATABASE_URL"));

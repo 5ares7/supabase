@@ -1,0 +1,8 @@
+[Unit]
+Description=Olimpobase backup
+After=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/olimpobase-ctl respaldar
+Nice=10

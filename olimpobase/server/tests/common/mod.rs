@@ -27,8 +27,8 @@ pub async fn admin_client(url: &str) -> tokio_postgres::Client {
 
 /// Drop, create, migrate and seed `db` once per test binary.
 pub fn prepare(db: &'static str, fixtures: &'static str) {
-    static READY: OnceLock<()> = OnceLock::new();
-    READY.get_or_init(|| {
+    static READY: OnceLock<&str> = OnceLock::new();
+    let ready = READY.get_or_init(|| {
         // A dedicated runtime: the per-test runtimes die with their test.
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -49,7 +49,9 @@ pub fn prepare(db: &'static str, fixtures: &'static str) {
         })
         .join()
         .expect("database setup failed");
+        db
     });
+    assert_eq!(*ready, db, "a test binary has a single database");
 }
 
 /// Permissive limits so tests only hit the ones they set up.
