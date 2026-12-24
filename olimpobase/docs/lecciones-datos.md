@@ -95,3 +95,59 @@ que evita repetirlo.
 - **Corrección:** `where id = $1::text::uuid`.
 - **Test:** `sql_send_reaches_subscribers` cubre el resultado; el plan de consulta no se comprueba.
 - **Regla:** castear el parámetro, nunca la columna indexada.
+
+## D-011 — `SET ROLE` no aísla una tarea programada
+
+- **Síntoma:** detectado al diseñar: un comando ejecutado tras `set role` en una sesión de superusuario puede hacer `reset role` y recuperar el superusuario.
+- **Causa raíz:** el límite de una sesión es quien la autenticó, no el rol activo.
+- **Corrección:** las tareas de roles sin superusuario usan una sesión autenticada con un rol que solo tiene la membresía de `username`.
+- **Test:** `a_job_cannot_rise_above_its_role` (incluye un disparador diferido que corre al confirmar).
+- **Regla:** para ejecutar SQL ajeno, la sesión debe autenticarse sin privilegios de más.
+
+## D-012 — Editar una tarea ajena era una escalada
+
+- **Síntoma:** detectado al diseñar los permisos: con `UPDATE` sobre `cron.job`, `service_role` podría cambiar el comando de una tarea de `postgres`.
+- **Causa raíz:** el permiso de tabla no distingue de quién es la fila, y `service_role` salta RLS.
+- **Corrección:** disparador `cron._guard_job`: solo un superusuario toca tareas de otro rol.
+- **Test:** `only_superusers_touch_jobs_of_other_roles`.
+- **Regla:** lo que una fila hará ejecutar a otro rol se protege con un disparador, no con RLS.
+
+## D-013 — `total_messages` podía ser 0 sin error
+
+- **Síntoma:** detectado en revisión: `pg_sequence_last_value` devuelve NULL sin permisos sobre la secuencia y el `coalesce` lo convierte en 0.
+- **Causa raíz:** la función devuelve NULL tanto si no hay permiso como si no se usó.
+- **Corrección:** `pgmq._create` concede `select, usage` sobre la secuencia a `service_role`.
+- **Test:** `names_are_restricted_and_roles_are_checked` lee la métrica como `service_role`.
+- **Regla:** antes de un `coalesce`, comprobar por qué puede llegar un NULL.
+
+## D-014 — rustls marcó obsoleto el proveedor `ring`
+
+- **Síntoma:** clippy: `default_provider` obsoleto (sin intercambio de claves poscuántico), y `ClientConfig::builder` también.
+- **Causa raíz:** rustls 0.23.48/0.23.49 retiran el camino implícito y el proveedor `ring`.
+- **Corrección:** el cliente de `net` usa `aws-lc-rs` nombrado de forma explícita. `lettre` sigue con `ring` porque nombra su proveedor.
+- **Test:** `cargo clippy --all-targets -- -D warnings`.
+- **Regla:** un aviso de obsolescencia se resuelve cambiando de API, no con `allow`.
+
+## D-015 — Avisos de código sin usar en el módulo común de pruebas
+
+- **Síntoma:** un binario nuevo que usa parte de `tests/support` produjo 6 avisos.
+- **Causa raíz:** cada binario de pruebas compila el módulo entero.
+- **Corrección:** la misma excepción declarada y justificada que ya tiene `tests/common`; el código sí se usa en otros binarios.
+- **Test:** `cargo clippy --all-targets -- -D warnings`.
+- **Regla:** la única excepción aceptada es la de un módulo compartido entre binarios, con su motivo.
+
+## D-016 — El respaldo no habría permitido descifrar los secretos
+
+- **Síntoma:** detectado al añadir `vault`: `olimpobase-ctl respaldar` solo guardaba volcado, archivos y entorno.
+- **Causa raíz:** la llave vive fuera de la base a propósito y ningún paso la copiaba.
+- **Corrección:** `respaldar` copia `olimpo_vault.key` y `restaurar` la instala, conservando la anterior.
+- **Test:** `bash -n`; el guion necesita systemd y root y no se ejecutó aquí.
+- **Regla:** todo estado fuera de la base entra en el respaldo el mismo día en que se crea.
+
+## D-017 — Una prueba migraba sin el cerrojo de roles
+
+- **Síntoma:** detectado en revisión: la prueba de llave perdida migra una base propia mientras otros binarios migran.
+- **Causa raíz:** los roles son del clúster y solo el arnés tomaba el cerrojo 727272.
+- **Corrección:** la prueba toma el mismo cerrojo alrededor de su migración.
+- **Test:** la suite completa en paralelo.
+- **Regla:** toda migración de prueba se hace con el cerrojo del arnés.

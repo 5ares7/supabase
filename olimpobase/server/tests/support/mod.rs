@@ -1,4 +1,5 @@
 //! HTTP helpers shared by the REST tests.
+#![allow(dead_code, reason = "each test binary uses a different subset")]
 
 use axum::{
     Router,

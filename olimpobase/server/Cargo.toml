@@ -35,12 +35,15 @@ subtle = "2.6.1"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["macros", "process", "rt-multi-thread", "signal", "net", "fs", "io-util", "sync", "time"] }
 tokio-postgres = { version = "0.7.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["cors", "limit", "timeout", "trace", "request-id", "sensitive-headers", "set-header", "catch-panic"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
+url = "2.5.9"
 uuid = { version = "1.30.0", features = ["serde", "v4"] }
+webpki-roots = "1.0.12"
 
 [dev-dependencies]
 http-body-util = "0.1.3"
