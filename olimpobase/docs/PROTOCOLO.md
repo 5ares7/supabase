@@ -109,3 +109,9 @@ Solo `postgres` y `service_role` tienen permisos. El trabajo fuera de la base lo
 - `net.http_get|http_post|http_delete` envían al confirmarse la transacción, como máximo una vez. Se siguen hasta 5 redirecciones `http`/`https`. Se rechazan direcciones link-local y de metadatos; las redes privadas están permitidas. Respuesta máxima 5 MiB; se conservan 6 horas. No usa proxy HTTP y solo confía en autoridades públicas.
 - `supabase_functions.http_request(url, método, cabeceras, parámetros, timeout_ms)` como disparador `after ... for each row`.
 - `pgmq.*` y los envoltorios `pgmq_public.*`. Para usarlos desde `supabase-js`, añada `pgmq_public` a `OB_DB_SCHEMA`.
+
+## 6. Secretos (`vault`)
+
+`vault.create_secret`, `vault.update_secret` (un argumento nulo no cambia nada), `vault.secrets` y la vista `vault.decrypted_secrets`, solo para `postgres` y `service_role`. Cifrado AES-256-CBC con HMAC-SHA-256 sobre el identificador de la fila, el de la llave, el nonce y el texto cifrado.
+
+La llave **no está en la base**: es `olimpo_vault.key` (0600) en el directorio de datos de Postgres. La crea `olimpobase migrate` si falta y nunca la reemplaza; si falta y hay secretos, `migrate` y las lecturas fallan. **Un respaldo sin ese archivo no permite descifrar los secretos.** `olimpobase-ctl respaldar` y `restaurar` lo incluyen; las copias propias de la base deben guardarlo aparte y protegido. Varias bases del mismo clúster comparten la llave.

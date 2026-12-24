@@ -37,7 +37,9 @@ respaldar() {
   pg_restore --list "$destino.parcial/base.dump" > /dev/null
   tar -C "$DATOS" -czf "$destino.parcial/storage.tar.gz" storage
   cp -p "$ENV_FILE" "$destino.parcial/olimpobase.env"
-  (cd "$destino.parcial" && sha256sum base.dump storage.tar.gz olimpobase.env > SHA256SUMS)
+  # La llave de `vault` no está en la base: sin ella el volcado no se descifra.
+  install -m 0600 "$(como_pg psql -XAtc 'show data_directory')/olimpo_vault.key" "$destino.parcial/olimpo_vault.key"
+  (cd "$destino.parcial" && sha256sum base.dump storage.tar.gz olimpobase.env olimpo_vault.key > SHA256SUMS)
   mv "$destino.parcial" "$destino"
   find "$COPIAS" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9]{8}-[0-9]{6}' |
     sort | head -n "-$CONSERVAR" | xargs -r rm -rf --
@@ -61,6 +63,15 @@ alter database olimpobase rename to olimpobase_previa_$fecha;
 alter database $nueva rename to olimpobase;
 alter database olimpobase set search_path = "\$user", public, extensions;
 SQL
+  if [ -f "$origen/olimpo_vault.key" ]; then
+    local llave_vault
+    llave_vault="$(como_pg psql -XAtc 'show data_directory')/olimpo_vault.key"
+    if ! cmp -s "$origen/olimpo_vault.key" "$llave_vault"; then
+      # La anterior se conserva: la base previa solo se descifra con ella.
+      [ ! -f "$llave_vault" ] || mv "$llave_vault" "$llave_vault.previa_$fecha"
+      install -o postgres -g postgres -m 0600 "$origen/olimpo_vault.key" "$llave_vault"
+    fi
+  fi
   mv "$DATOS/storage" "$DATOS/storage_previa_$fecha"
   tar -C "$DATOS" -xzpf "$origen/storage.tar.gz"
   systemctl start olimpobase

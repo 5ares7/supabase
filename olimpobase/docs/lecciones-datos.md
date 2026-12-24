@@ -135,3 +135,19 @@ que evita repetirlo.
 - **Corrección:** la misma excepción declarada y justificada que ya tiene `tests/common`; el código sí se usa en otros binarios.
 - **Test:** `cargo clippy --all-targets -- -D warnings`.
 - **Regla:** la única excepción aceptada es la de un módulo compartido entre binarios, con su motivo.
+
+## D-016 — El respaldo no habría permitido descifrar los secretos
+
+- **Síntoma:** detectado al añadir `vault`: `olimpobase-ctl respaldar` solo guardaba volcado, archivos y entorno.
+- **Causa raíz:** la llave vive fuera de la base a propósito y ningún paso la copiaba.
+- **Corrección:** `respaldar` copia `olimpo_vault.key` y `restaurar` la instala, conservando la anterior.
+- **Test:** `bash -n`; el guion necesita systemd y root y no se ejecutó aquí.
+- **Regla:** todo estado fuera de la base entra en el respaldo el mismo día en que se crea.
+
+## D-017 — Una prueba migraba sin el cerrojo de roles
+
+- **Síntoma:** detectado en revisión: la prueba de llave perdida migra una base propia mientras otros binarios migran.
+- **Causa raíz:** los roles son del clúster y solo el arnés tomaba el cerrojo 727272.
+- **Corrección:** la prueba toma el mismo cerrojo alrededor de su migración.
+- **Test:** la suite completa en paralelo.
+- **Regla:** toda migración de prueba se hace con el cerrojo del arnés.
