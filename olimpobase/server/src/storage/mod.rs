@@ -12,11 +12,10 @@ mod listing;
 mod objects;
 mod serve;
 mod signed;
+mod sweep;
 mod transfer;
 mod upload;
 mod validate;
-
-use std::time::Duration;
 
 use axum::{
     Router,
@@ -31,9 +30,7 @@ use tower_http::timeout::TimeoutLayer;
 use self::error::StorageError;
 use crate::AppState;
 
-/// Abandoned uploads older than this are removed.
-const STALE_UPLOAD_AGE: Duration = Duration::from_secs(24 * 3600);
-const SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
+pub use sweep::{SweepError, collect_orphans, spawn};
 
 pub fn router(state: &AppState) -> Router<AppState> {
     // Uploads enforce their own size and idle limits while streaming.
@@ -69,20 +66,6 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .layer(timeout);
 
     Router::new().nest("/storage/v1", uploads.merge(json))
-}
-
-/// Start removing temporary files left behind by interrupted uploads.
-pub fn spawn(state: &AppState) {
-    let store = files::Store::new(&state.config.storage.root);
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(SWEEP_INTERVAL);
-        loop {
-            tick.tick().await;
-            if let Err(err) = store.sweep(STALE_UPLOAD_AGE).await {
-                tracing::warn!(%err, "could not sweep stale uploads");
-            }
-        }
-    });
 }
 
 async fn unsupported() -> StorageError {

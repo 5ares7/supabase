@@ -131,6 +131,7 @@ async fn commit(state: &AppState, to: &Destination<'_>, upload: Upload) -> Resul
     });
     let mut client = state.pool.get().await?;
     let tx = db::begin(state, &mut client, to.actor).await?;
+    db::lock_files(&tx).await?;
     db::lock_key(&tx, to.bucket, to.name).await?;
     let previous = db::occupant(&tx, to.actor, to.bucket, to.name).await?;
     let id = target_id(previous.as_ref(), to.mode);

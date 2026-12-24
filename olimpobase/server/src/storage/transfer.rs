@@ -117,6 +117,7 @@ pub async fn copy(
     let store = Store::new(&state.config.storage.root);
     let mut client = state.pool.get().await?;
     let tx = db::begin(&state, &mut client, actor).await?;
+    db::lock_files(&tx).await?;
     let source = lock_and_find(&tx, &input, false).await?;
     check_rules(&rules, &source)?;
     let previous = db::occupant(&tx, actor, target, name).await?;
