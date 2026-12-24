@@ -9,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Svc, begin, body, error::AuthError, links, password, session, users, validate};
+use super::{Svc, begin, body, error::AuthError, links, oauth, password, session, users, validate};
 use crate::AppState;
 
 #[derive(Deserialize)]
@@ -23,6 +23,9 @@ pub struct Grant {
     phone: Option<String>,
     password: Option<String>,
     refresh_token: Option<String>,
+    provider: Option<String>,
+    id_token: Option<String>,
+    nonce: Option<String>,
     auth_code: Option<String>,
     code_verifier: Option<String>,
 }
@@ -39,6 +42,12 @@ pub async fn token(
         Some("password") => with_password(&state, &service, &headers, input).await,
         Some("refresh_token") => refresh(&state, input).await,
         Some("pkce") => pkce(&state, &headers, input).await,
+        Some("id_token") if service.oauth.is_some() => {
+            let (Some(provider), Some(token)) = (input.provider, input.id_token) else {
+                return Err(AuthError::validation("provider and id_token are required"));
+            };
+            oauth::id_token_grant(&state, &service, &headers, &provider, &token, input.nonce.as_deref()).await
+        }
         Some("id_token" | "web3") => Err(AuthError::provider_disabled()),
         _ => Err(AuthError::validation("Unsupported grant_type")),
     }
@@ -50,24 +59,31 @@ async fn with_password(
     headers: &HeaderMap,
     input: Grant,
 ) -> Result<Json<Value>, AuthError> {
-    if input.phone.is_some_and(|p| !p.is_empty()) {
+    let number = input.phone.filter(|p| !p.is_empty());
+    if number.is_some() && service.sms.is_none() {
         return Err(AuthError::phone_provider_disabled());
     }
-    let (Some(email), Some(password)) = (input.email, input.password) else {
-        return Err(AuthError::validation("email and password are required"));
+    let (Some(login), Some(password)) = (number.clone().or(input.email), input.password) else {
+        return Err(AuthError::validation("email or phone, and password are required"));
     };
     if password.len() > validate::MAX_PASSWORD_BYTES {
         return Err(AuthError::invalid_credentials());
     }
-    let user = match validate::email(&email) {
-        Ok(email) => {
-            let mut client = state.pool.get().await?;
-            let tx = begin(state, &mut client).await?;
-            let user = users::by_email(&tx, &email).await?;
-            tx.commit().await?;
-            user
-        }
-        Err(_) => None,
+    let user = {
+        let mut client = state.pool.get().await?;
+        let tx = begin(state, &mut client).await?;
+        let user = match &number {
+            Some(_) => match validate::phone(&login) {
+                Ok(phone) => users::by_phone(&tx, &phone).await?,
+                Err(_) => None,
+            },
+            None => match validate::email(&login) {
+                Ok(email) => users::by_email(&tx, &email).await?,
+                Err(_) => None,
+            },
+        };
+        tx.commit().await?;
+        user
     };
     // Verified with no connection held, and with a dummy hash for unknown users.
     let valid = service.hasher.verify(&password, user.as_ref().and_then(|u| u.password_hash.clone())).await?;
@@ -78,7 +94,10 @@ async fn with_password(
     if user.banned {
         return Err(AuthError::user_banned());
     }
-    if !user.confirmed {
+    if number.is_some() && !user.phone_confirmed {
+        return Err(AuthError::phone_not_confirmed());
+    }
+    if number.is_none() && !user.confirmed {
         return Err(AuthError::email_not_confirmed());
     }
     // Upgrade an imported hash now, the only time the password is known.
@@ -117,12 +136,16 @@ async fn pkce(state: &AppState, headers: &HeaderMap, input: Grant) -> Result<Jso
     };
     let mut client = state.pool.get().await?;
     let tx = begin(state, &mut client).await?;
-    let (user_id, method) = links::redeem_auth_code(&tx, &code, &verifier).await?;
+    let redeemed = links::redeem_auth_code(&tx, &code, &verifier).await?;
+    let user_id = redeemed.user;
     let user = users::by_id(&tx, user_id).await?.ok_or_else(AuthError::flow_state_not_found)?;
     if user.banned {
         return Err(AuthError::user_banned());
     }
-    let session = session::create(state, &tx, user_id, &method, headers).await?;
+    let mut session = session::create(state, &tx, user_id, &redeemed.method, headers).await?;
+    if let Some(sealed) = &redeemed.provider_tokens {
+        oauth::attach_tokens(state, redeemed.flow, sealed, &mut session)?;
+    }
     tx.commit().await?;
     Ok(Json(session))
 }

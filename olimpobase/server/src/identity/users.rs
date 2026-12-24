@@ -13,13 +13,32 @@ pub struct User {
     pub password_hash: Option<String>,
     pub confirmed: bool,
     pub banned: bool,
+    pub phone: Option<String>,
+    pub phone_confirmed: bool,
+}
+
+impl User {
+    /// Someone already proved to own this account, or an administrator gave it
+    /// both an address and a number. An unauthenticated sign up must not
+    /// replace its password.
+    pub fn established(&self) -> bool {
+        self.confirmed || self.phone_confirmed || (self.email.is_some() && self.phone.is_some())
+    }
 }
 
 const COLUMNS: &str = "id, email, encrypted_password, email_confirmed_at is not null, \
-                       coalesce(banned_until > now(), false)";
+                       coalesce(banned_until > now(), false), phone, phone_confirmed_at is not null";
 
 fn from_row(row: &tokio_postgres::Row) -> User {
-    User { id: row.get(0), email: row.get(1), password_hash: row.get(2), confirmed: row.get(3), banned: row.get(4) }
+    User {
+        id: row.get(0),
+        email: row.get(1),
+        password_hash: row.get(2),
+        confirmed: row.get(3),
+        banned: row.get(4),
+        phone: row.get(5),
+        phone_confirmed: row.get(6),
+    }
 }
 
 /// Live user with this (normalized) email.
@@ -29,6 +48,12 @@ pub async fn by_email(tx: &Transaction<'_>, email: &str) -> Result<Option<User>,
          where lower(email) = $1 and deleted_at is null and is_sso_user = false"
     );
     Ok(tx.query_opt(&sql, &[&email]).await?.as_ref().map(from_row))
+}
+
+/// Live user with this (normalized) phone number.
+pub async fn by_phone(tx: &Transaction<'_>, phone: &str) -> Result<Option<User>, AuthError> {
+    let sql = format!("select {COLUMNS} from auth.users where phone = $1 and deleted_at is null");
+    Ok(tx.query_opt(&sql, &[&phone]).await?.as_ref().map(from_row))
 }
 
 pub async fn by_id(tx: &Transaction<'_>, id: Uuid) -> Result<Option<User>, AuthError> {
@@ -95,6 +120,21 @@ pub async fn set_identity(tx: &Transaction<'_>, user: Uuid, email: &str) -> Resu
         &[&Uuid::new_v4(), &user.to_string(), &user, &data],
     )
     .await?;
+    refresh_providers(tx, user).await
+}
+
+/// Recompute the providers listed in `app_metadata` from the identities, so
+/// that adding one never hides the others.
+pub async fn refresh_providers(tx: &Transaction<'_>, user: Uuid) -> Result<(), AuthError> {
+    tx.execute(
+        "update auth.users u set updated_at = now(), raw_app_meta_data = u.raw_app_meta_data || \
+           coalesce((select jsonb_build_object('provider', (array_agg(i.provider order by i.created_at))[1], \
+                                               'providers', jsonb_agg(i.provider order by i.created_at)) \
+                     from auth.identities i where i.user_id = u.id having count(*) > 0), '{}'::jsonb) \
+         where u.id = $1",
+        &[&user],
+    )
+    .await?;
     Ok(())
 }
 
@@ -135,6 +175,8 @@ pub async fn to_json(tx: &Transaction<'_>, id: Uuid) -> Result<Value, AuthError>
                'invited_at', u.invited_at, 'confirmation_sent_at', u.confirmation_sent_at, \
                'recovery_sent_at', u.recovery_sent_at, 'new_email', nullif(u.email_change, ''), \
                'email_change_sent_at', u.email_change_sent_at, 'banned_until', u.banned_until, \
+               'phone_confirmed_at', u.phone_confirmed_at, 'new_phone', nullif(u.phone_change, ''), \
+               'phone_change_sent_at', u.phone_change_sent_at, \
                'deleted_at', u.deleted_at, 'created_at', u.created_at, 'updated_at', u.updated_at, \
                'is_anonymous', u.is_anonymous)) \
              || jsonb_build_object( \

@@ -19,7 +19,7 @@ use super::{
     error::AuthError,
     links::{self, Challenge, Consumed, Issued, Kind},
     mail::Mailer,
-    redirect, session, users, validate,
+    phone, redirect, session, users, validate,
 };
 use crate::{AppState, auth::ROLE_AUTHENTICATED};
 
@@ -91,7 +91,11 @@ pub async fn resend(
     let kind = match input.kind.as_deref() {
         Some("signup") => Kind::Confirmation,
         Some("email_change") => Kind::EmailChange,
-        Some("sms" | "phone_change") => return Err(AuthError::phone_provider_disabled()),
+        Some(kind @ ("sms" | "phone_change")) => {
+            let number = input.phone.as_deref().unwrap_or_default();
+            let wanted = if kind == "sms" { phone::Send::Signup } else { phone::Send::Change };
+            return phone::send(&state, &service, number, Map::new(), wanted).await;
+        }
         _ => return Err(AuthError::validation("Unsupported resend type")),
     };
     send(&state, &service, &query, input, Purpose::Resend(kind)).await
@@ -104,8 +108,12 @@ async fn send(
     input: EmailRequest,
     purpose: Purpose,
 ) -> Result<Json<Value>, AuthError> {
-    if input.phone.is_some_and(|p| !p.is_empty()) {
-        return Err(AuthError::phone_provider_disabled());
+    if let Some(number) = input.phone.as_deref().filter(|p| !p.is_empty()) {
+        let Purpose::SignIn { create } = purpose else {
+            return Err(AuthError::validation("Unsupported request for a phone number"));
+        };
+        let data = validate::metadata(input.data)?;
+        return phone::send(state, service, number, data, phone::Send::SignIn { create }).await;
     }
     let email = validate::email(input.email.as_deref().unwrap_or_default())?;
     let mailer = service.mailer.as_ref().ok_or_else(AuthError::email_provider_disabled)?;
@@ -210,8 +218,9 @@ pub struct Verify {
 
 pub async fn verify(State(state): State<AppState>, headers: HeaderMap, bytes: Bytes) -> Result<Json<Value>, AuthError> {
     let input: Verify = body(&bytes)?;
-    if input.phone.is_some_and(|p| !p.is_empty()) {
-        return Err(AuthError::phone_provider_disabled());
+    if let Some(number) = input.phone.as_deref().filter(|p| !p.is_empty()) {
+        let code = input.token.as_deref().unwrap_or_default();
+        return phone::verify(&state, &headers, &input.kind, number, code).await;
     }
     let kinds = Kind::accepted(&input.kind)?;
     let mut client = state.pool.get().await?;

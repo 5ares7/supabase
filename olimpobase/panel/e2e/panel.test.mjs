@@ -171,6 +171,17 @@ test('users: add, block and delete', async () => {
   await page.getByRole('cell', { name: email }).waitFor({ state: 'detached' })
 })
 
+test('users: with a phone number only', async () => {
+  const phone = `5049${String(Date.now()).slice(-7)}`
+  await open('/usuarios')
+  await button('Agregar usuario').click()
+  await dialog().getByLabel('Teléfono').fill(`+${phone}`)
+  await dialog().locator('input[type=password]').fill(`clave-${suffix}-larga`)
+  await dialog().getByRole('button', { name: 'Agregar usuario' }).click()
+  await closed()
+  await page.getByRole('row', { name: new RegExp(phone) }).getByText('teléfono', { exact: true }).waitFor()
+})
+
 test('files: bucket, upload, link and delete', async () => {
   const bucket = `fotos-${suffix}`
   await open('/archivos')

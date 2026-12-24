@@ -27,6 +27,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!("0007_automation"),
     migration!("0008_vault"),
     migration!("0009_identity_extra"),
+    migration!("0011_identity_external"),
 ];
 
 /// Arbitrary but fixed key: serializes concurrent runners.
@@ -136,4 +137,23 @@ async fn ensure_vault_key(client: &tokio_postgres::Client) -> Result<(), Migrate
         .map_err(database("check the vault key"))?
         .get(0);
     if created { Ok(()) } else { Err(MigrateError::VaultKey(file)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Servers in operation recorded these checksums: a changed file would
+    /// stop them from starting after an update.
+    #[test]
+    fn published_migrations_never_change() {
+        let published = include_str!("../../db/migrations/publicadas.sha256");
+        for line in published.lines() {
+            let (checksum, file) = line.split_once("  ").unwrap();
+            let name = file.strip_suffix(".sql").unwrap();
+            let migration = MIGRATIONS.iter().find(|m| m.name == name).expect("a published migration was removed");
+            assert_eq!(hex::encode(Sha256::digest(migration.sql.as_bytes())), checksum, "{name} was edited");
+        }
+        assert!(published.lines().count() >= 9);
+    }
 }

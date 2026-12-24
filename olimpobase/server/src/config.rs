@@ -78,6 +78,15 @@ pub struct AuthConfig {
     /// Requests per minute and IP accepted by credential endpoints.
     pub rate_limit_per_minute: u32,
     pub smtp: Option<SmtpConfig>,
+    /// Text messages are handed to this webhook; phone sign in needs it.
+    pub sms_hook: Option<SmsHook>,
+    /// Accept phone numbers without a code.
+    pub sms_autoconfirm: bool,
+    /// Postgres function, `schema.function`, that rewrites access token claims.
+    pub access_token_hook: Option<String>,
+    pub oauth: Vec<OAuthProvider>,
+    /// Extra authority trusted for provider endpoints (PEM).
+    pub oauth_ca_file: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -159,6 +168,110 @@ fn list(name: &str) -> Vec<String> {
     var(name).map(|v| v.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect()).unwrap_or_default()
 }
 
+/// Where and how to ask for a text message to be sent.
+#[derive(Clone)]
+pub struct SmsHook {
+    pub url: String,
+    /// Standard Webhooks signing secret, `v1,whsec_<base64>`.
+    pub secret: String,
+}
+
+/// The secret never reaches a log.
+impl std::fmt::Debug for SmsHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmsHook").field("url", &self.url).finish_non_exhaustive()
+    }
+}
+
+/// A `schema.function` name safe to place in a statement, quoted.
+pub fn qualified_name(name: String) -> Option<String> {
+    let plain = |part: &str| {
+        part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && part.len() <= 63
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let (schema, function) = name.split_once('.')?;
+    (plain(schema) && plain(function)).then(|| format!("\"{schema}\".\"{function}\""))
+}
+
+const GOOGLE_ISSUER: &str = "https://accounts.google.com";
+
+/// An external identity provider users can sign in with.
+#[derive(Clone)]
+pub struct OAuthProvider {
+    pub name: String,
+    /// The first one is used to start flows; ID tokens are accepted for any.
+    pub client_ids: Vec<String>,
+    pub secret: String,
+    /// OpenID Connect issuer. `None` only for GitHub, which has no discovery.
+    pub issuer: Option<String>,
+    pub scopes: Vec<String>,
+    pub github: GithubEndpoints,
+}
+
+/// The secret never reaches a log.
+impl std::fmt::Debug for OAuthProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthProvider").field("name", &self.name).field("issuer", &self.issuer).finish_non_exhaustive()
+    }
+}
+
+/// Overridable for GitHub Enterprise.
+#[derive(Debug, Clone)]
+pub struct GithubEndpoints {
+    pub authorize: String,
+    pub token: String,
+    pub api: String,
+}
+
+impl Default for GithubEndpoints {
+    fn default() -> Self {
+        Self {
+            authorize: "https://github.com/login/oauth/authorize".into(),
+            token: "https://github.com/login/oauth/access_token".into(),
+            api: "https://api.github.com".into(),
+        }
+    }
+}
+
+/// Every `OB_OAUTH_<NAME>_CLIENT_ID` declares a provider called `<name>`.
+fn oauth_providers() -> Result<Vec<OAuthProvider>, ConfigError> {
+    let mut names: Vec<String> = std::env::vars_os()
+        .filter_map(|(key, _)| {
+            let name = key.to_str()?.strip_prefix("OB_OAUTH_")?.strip_suffix("_CLIENT_ID")?;
+            (!name.is_empty()).then(|| name.to_owned())
+        })
+        .collect();
+    names.sort();
+    let mut providers = Vec::new();
+    for upper in names {
+        let setting = |suffix: &str| var(&format!("OB_OAUTH_{upper}_{suffix}"));
+        let client_ids = list(&format!("OB_OAUTH_{upper}_CLIENT_ID"));
+        if client_ids.is_empty() {
+            continue;
+        }
+        let name = upper.to_ascii_lowercase();
+        let github = GithubEndpoints::default();
+        let issuer = setting("ISSUER").or_else(|| (name == "google").then(|| GOOGLE_ISSUER.to_owned()));
+        if issuer.is_none() && name != "github" {
+            return Err(ConfigError::Invalid("OB_OAUTH_<NAME>_ISSUER is required for OpenID providers"));
+        }
+        providers.push(OAuthProvider {
+            client_ids,
+            secret: setting("SECRET").ok_or(ConfigError::Invalid("OB_OAUTH_<NAME>_SECRET is required"))?,
+            scopes: list(&format!("OB_OAUTH_{upper}_SCOPES")),
+            github: GithubEndpoints {
+                authorize: setting("AUTHORIZE_URL").unwrap_or(github.authorize),
+                token: setting("TOKEN_URL").unwrap_or(github.token),
+                api: setting("API_URL").unwrap_or(github.api),
+            },
+            issuer,
+            name,
+        });
+    }
+    Ok(providers)
+}
+
 fn url(name: &str, default: &str) -> String {
     var(name).unwrap_or_else(|| default.into()).trim_end_matches('/').to_owned()
 }
@@ -198,6 +311,11 @@ impl Config {
                 anonymous_users: false,
                 rate_limit_per_minute: 30,
                 smtp: None,
+                sms_hook: None,
+                sms_autoconfirm: false,
+                access_token_hook: None,
+                oauth: vec![],
+                oauth_ca_file: None,
             },
             storage: StorageConfig { root: "./data/storage".into(), max_object_bytes: 50 * 1024 * 1024 },
             realtime: RealtimeConfig {
@@ -252,6 +370,16 @@ impl Config {
                 require_reauthentication: parsed("OB_REQUIRE_REAUTHENTICATION", false)?,
                 anonymous_users: parsed("OB_ANONYMOUS_USERS", false)?,
                 rate_limit_per_minute: parsed("OB_AUTH_RATE_LIMIT_PER_MINUTE", 30)?,
+                oauth: oauth_providers()?,
+                oauth_ca_file: var("OB_OAUTH_CA_FILE").map(PathBuf::from),
+                sms_hook: match var("OB_SMS_HOOK_URL") {
+                    None => None,
+                    Some(url) => Some(SmsHook { url, secret: required("OB_SMS_HOOK_SECRET")? }),
+                },
+                sms_autoconfirm: parsed("OB_SMS_AUTOCONFIRM", false)?,
+                access_token_hook: var("OB_ACCESS_TOKEN_HOOK")
+                    .map(|name| qualified_name(name).ok_or(ConfigError::Invalid("OB_ACCESS_TOKEN_HOOK")))
+                    .transpose()?,
                 smtp: match var("OB_SMTP_HOST") {
                     None => None,
                     Some(host) => Some(SmtpConfig {

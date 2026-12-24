@@ -16,7 +16,7 @@ use super::{
     email_flows::{RedirectQuery, deliver},
     error::AuthError,
     links::{self, Challenge, Kind},
-    mfa, session, users, validate,
+    mfa, phone, session, users, validate,
 };
 use crate::{AppState, auth::AuthContext};
 
@@ -27,7 +27,6 @@ pub(super) fn identity(auth: &AuthContext) -> Result<(Uuid, Uuid), AuthError> {
     claim("sub").zip(claim("session_id")).ok_or_else(AuthError::bad_jwt)
 }
 
-/// Access tokens outlive logout, so the session row is what counts.
 /// Upstream asks for a fresh proof only when the session is older than this.
 const RECENT_SIGN_IN_SECS: f64 = 24.0 * 3600.0;
 
@@ -126,9 +125,7 @@ pub async fn update_user(
 ) -> Result<Json<Value>, AuthError> {
     let (user_id, session_id) = identity(&caller(&state, &headers)?)?;
     let input: UpdateUser = body(&bytes)?;
-    if input.phone.is_some_and(|p| !p.is_empty()) {
-        return Err(AuthError::phone_provider_disabled());
-    }
+    let number = input.phone.filter(|p| !p.is_empty()).map(|p| validate::phone(&p)).transpose()?;
     let data = validate::metadata(input.data)?;
     let email = input.email.map(|e| validate::email(&e)).transpose()?;
     let challenge = Challenge::parse(input.code_challenge.as_deref(), input.code_challenge_method.as_deref())?;
@@ -158,13 +155,20 @@ pub async fn update_user(
     if changes_email && !auth.autoconfirm && links::cooling_down(&tx, user_id, Kind::EmailChange).await? {
         return Err(AuthError::rate_limited());
     }
+    let changes_phone = number.as_deref().is_some_and(|p| current.phone.as_deref() != Some(p));
+    if changes_phone && !auth.sms_autoconfirm && links::cooling_down(&tx, user_id, Kind::PhoneChange).await? {
+        return Err(AuthError::rate_limited());
+    }
     // The user's row before the session's, the order every flow follows.
     users::lock(&tx, user_id).await?;
     let user = require_session(&tx, user_id, session_id).await?;
     let new_email = email.filter(|e| user.email.as_deref() != Some(e));
     // Whoever only holds the first factor must not be able to take over the
     // credentials of an account protected by two.
-    if (hash.is_some() || new_email.is_some()) && mfa::needs_second_factor(&tx, user_id, session_id).await? {
+    let new_phone = number.filter(|p| user.phone.as_deref() != Some(p));
+    if (hash.is_some() || new_email.is_some() || new_phone.is_some())
+        && mfa::needs_second_factor(&tx, user_id, session_id).await?
+    {
         return Err(AuthError::insufficient_aal());
     }
     if hash.is_some() && !reauthenticated(&state, &tx, user_id, session_id, input.nonce.as_deref()).await? {
@@ -201,8 +205,15 @@ pub async fn update_user(
             }
         }
     }
+    let message = match new_phone {
+        Some(number) => phone::change(&state, &service, &tx, user_id, &number).await?,
+        None => None,
+    };
     let reply = users::to_json(&tx, user_id).await?;
     tx.commit().await?;
+    if let Some(message) = message {
+        phone::deliver(&state, &service, message).await?;
+    }
     for (mailer, to, issued) in mail {
         deliver(&state, mailer, &to, &issued, query.redirect_to.as_deref());
     }

@@ -211,6 +211,13 @@ async fn settings(State(panel): State<Panel>) -> Response {
             "OB_AUTOCONFIRM": c.auth.autoconfirm,
             "OB_PASSWORD_MIN_LENGTH": c.auth.password_min_length,
             "OB_ACCESS_TOKEN_TTL_SECS": c.auth.access_token_ttl.as_secs(),
+            "OB_SECURE_EMAIL_CHANGE": c.auth.secure_email_change,
+            "OB_REQUIRE_REAUTHENTICATION": c.auth.require_reauthentication,
+            "OB_ANONYMOUS_USERS": c.auth.anonymous_users,
+            "OB_OAUTH": c.auth.oauth.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            // Its path may carry a key: the host is enough to recognize it.
+            "OB_SMS_HOOK_URL": c.auth.sms_hook.as_ref().map(|h| h.url.parse::<Uri>().ok()?.host().map(str::to_owned)),
+            "OB_ACCESS_TOKEN_HOOK": c.auth.access_token_hook,
             "OB_SMTP_HOST": c.auth.smtp.as_ref().map(|s| s.host.clone()),
         },
         "storage": { "OB_STORAGE_MAX_OBJECT_BYTES": c.storage.max_object_bytes },

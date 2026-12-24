@@ -43,7 +43,7 @@ pub async fn create(
     tx.execute("update auth.identities set last_sign_in_at = now() where user_id = $1", &[&user]).await?;
     users::audit(tx, "login", user).await?;
     let refresh = issue_refresh_token(tx, user, id, None).await?;
-    response(state, tx, user, id, refresh).await
+    response(state, tx, user, id, refresh, method).await
 }
 
 async fn issue_refresh_token(
@@ -61,6 +61,42 @@ async fn issue_refresh_token(
     Ok(token)
 }
 
+/// Claims the platform itself relies on: the hook may change them, not drop them.
+const REQUIRED_CLAIMS: [&str; 9] = ["iss", "aud", "exp", "iat", "sub", "role", "aal", "session_id", "is_anonymous"];
+
+/// Let the project's Postgres function rewrite the claims, with the contract of
+/// the upstream `custom_access_token` hook. Any failure refuses the token: one
+/// without the expected claims could grant more than intended.
+async fn customize(
+    tx: &Transaction<'_>,
+    function: &str,
+    user: Uuid,
+    method: &str,
+    claims: Map<String, Value>,
+) -> Result<Map<String, Value>, AuthError> {
+    let event = json!({ "user_id": user, "claims": claims, "authentication_method": method });
+    let answer = tx.query_one(&format!("select {function}($1::jsonb)::jsonb"), &[&event]).await.map_err(|err| {
+        tracing::error!(?err, function, "the access token hook failed");
+        AuthError::hook_failed()
+    })?;
+    let answer: Option<Value> = answer.get(0);
+    let problem = match answer {
+        Some(Value::Object(mut answer)) => match (answer.remove("error"), answer.remove("claims")) {
+            (Some(error), _) if !error.is_null() => format!("it answered {error}"),
+            (_, Some(Value::Object(claims))) => {
+                match REQUIRED_CLAIMS.iter().find(|name| claims.get(**name).is_none_or(Value::is_null)) {
+                    None => return Ok(claims),
+                    Some(name) => format!("it removed the claim {name}"),
+                }
+            }
+            _ => "it returned no claims".into(),
+        },
+        _ => "it did not return an object".into(),
+    };
+    tracing::error!(function, problem, "the access token hook was not usable");
+    Err(AuthError::hook_failed())
+}
+
 /// Sign an access token for a live session and wrap it with the refresh token.
 async fn response(
     state: &AppState,
@@ -68,6 +104,7 @@ async fn response(
     user_id: Uuid,
     session: Uuid,
     refresh_token: String,
+    method: &str,
 ) -> Result<Value, AuthError> {
     let user = users::to_json(tx, user_id).await?;
     let row = tx.query_one("select aal, amr from auth.sessions where id = $1", &[&session]).await?;
@@ -87,6 +124,9 @@ async fn response(
     claims.insert("iat".into(), now.into());
     claims.insert("exp".into(), expires_at.into());
     claims.insert("iss".into(), format!("{}/auth/v1", state.config.external_url).into());
+    if let Some(function) = &state.config.auth.access_token_hook {
+        claims = customize(tx, function, user_id, method, claims).await?;
+    }
     let access_token = auth::sign_claims(&state.config.jwt_secret, &claims).map_err(|err| {
         tracing::error!(%err, "could not sign access token");
         AuthError::internal()
@@ -166,7 +206,7 @@ pub async fn refresh(
     }
     tx.execute("update auth.sessions set refreshed_at = now(), updated_at = now() where id = $1", &[&session]).await?;
     let next = issue_refresh_token(tx, user_id, session, Some(id)).await?;
-    Ok(Ok(response(state, tx, user_id, session, next).await?))
+    Ok(Ok(response(state, tx, user_id, session, next, "token_refresh").await?))
 }
 
 /// Raise a session to `aal2` after a second factor, rotating its refresh token
@@ -197,7 +237,7 @@ pub async fn elevate(
         .await?
         .map(|row| row.get(0));
     let refresh = issue_refresh_token(tx, user, session, parent).await?;
-    response(state, tx, user, session, refresh).await
+    response(state, tx, user, session, refresh, "totp").await
 }
 
 /// Lower every session that a removed factor had raised.

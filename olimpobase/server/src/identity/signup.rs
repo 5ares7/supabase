@@ -15,7 +15,7 @@ use super::{
     email_flows::{RedirectQuery, deliver},
     error::AuthError,
     links::{self, Challenge, Kind},
-    session, users, validate,
+    phone, session, users, validate,
 };
 use crate::{AppState, auth::ROLE_AUTHENTICATED};
 
@@ -41,10 +41,11 @@ pub async fn signup(
     if auth.disable_signup {
         return Err(AuthError::signup_disabled());
     }
-    if input.phone.as_deref().is_some_and(|p| !p.is_empty()) {
-        return Err(AuthError::phone_provider_disabled());
-    }
     let data = validate::metadata(input.data)?;
+    if let Some(number) = input.phone.as_deref().filter(|p| !p.is_empty()) {
+        let password = input.password.unwrap_or_default();
+        return phone::signup(&state, &service, &headers, number, &password, data).await;
+    }
     let Some(raw_email) = input.email.filter(|e| !e.is_empty()) else {
         return anonymous(&state, &data, &headers).await;
     };
@@ -87,7 +88,7 @@ pub async fn signup(
     };
 
     let (id, reply) = match existing {
-        Some(user) if user.confirmed || links::cooling_down(&tx, user.id, Kind::Confirmation).await? => {
+        Some(user) if user.established() || links::cooling_down(&tx, user.id, Kind::Confirmation).await? => {
             return Ok(Json(obfuscated(&email, &data)));
         }
         // Never confirmed: the latest registrant's credentials win, because
