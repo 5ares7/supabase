@@ -14,7 +14,9 @@ impl Hub {
 }
 
 /// Start background work (the change stream). Called once by `serve`.
-pub fn spawn(_state: &AppState) {}
+pub fn spawn(state: &AppState) {
+    crate::rest::spawn_schema_listener(state);
+}
 
 pub fn router(_state: &AppState) -> Router<AppState> {
     Router::new()
