@@ -12,7 +12,7 @@
   "dependencies": {
     "@codemirror/lang-javascript": "6.2.5",
     "@codemirror/lang-sql": "6.10.0",
-    "@codemirror/language": "^6.11.0",
+    "@codemirror/language": "6.13.1",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.5",
     "@fontsource-variable/commissioner": "5.3.1",
@@ -29,6 +29,7 @@
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.4.0",
+    "playwright-core": "1.63.0",
     "typescript": "7.1.2",
     "vite": "8.4.6",
     "vitest": "5.1.2"

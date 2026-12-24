@@ -70,7 +70,7 @@ impl Recorder {
                     if let Ok(client) = pool.get().await
                         && let Err(err) = client.batch_execute(&sql).await
                     {
-                        tracing::warn!(%err, "could not prune request logs");
+                        tracing::warn!(?err, "could not prune request logs");
                     }
                 }
             });

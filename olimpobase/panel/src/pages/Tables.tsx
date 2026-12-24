@@ -116,10 +116,11 @@ function Rows({ table, columns }: { table: TableInfo; columns: ColumnInfo[] }) {
   const [deleting, setDeleting] = useState(false)
 
   const order = sort
-    ? ` order by ${id(sort.column)}${sort.desc ? ' desc nulls last' : ''}`
-    : keys.length ? ` order by ${keys.map((k) => id(k.name)).join(', ')}` : ''
-  const source = `${target}${where(conditions, columns)}`
-  // Text keeps numbers and dates exactly as Postgres prints them.
+    ? ` order by t.${id(sort.column)}${sort.desc ? ' desc nulls last' : ''}`
+    : keys.length ? ` order by ${keys.map((k) => `t.${id(k.name)}`).join(', ')}` : ''
+  const source = `${target} as t${where(conditions, columns)}`
+  // Text keeps numbers and dates exactly as Postgres prints them. The order
+  // names the table because a bare name would mean the text column.
   const select = columns.map((c) => `${id(c.name)}::text as ${id(c.name)}`).join(', ')
   const rows = useLoad(
     async () => {

@@ -110,10 +110,10 @@ pub fn spawn(state: &AppState) {
             match pool.get().await {
                 Ok(client) => {
                     if let Err(err) = client.batch_execute(&sql).await {
-                        tracing::warn!(%err, "could not prune function logs");
+                        tracing::warn!(?err, "could not prune function logs");
                     }
                 }
-                Err(err) => tracing::warn!(%err, "could not prune function logs"),
+                Err(err) => tracing::warn!(?err, "could not prune function logs"),
             }
         }
     });

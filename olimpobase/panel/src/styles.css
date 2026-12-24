@@ -111,7 +111,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .input:hover { border-color: var(--teal-vivo); }
 textarea.input { font-family: var(--fija); font-size: 13px; min-height: 90px; resize: vertical; }
 .input-inline { width: auto; }
-.field { display: grid; gap: 5px; }
+.field { display: grid; gap: 5px; align-content: start; }
 .field label { font-weight: 500; }
 .hint, .check small { color: var(--tenue); font-size: 13.5px; }
 .check { display: flex; gap: 10px; align-items: start; cursor: pointer; }
