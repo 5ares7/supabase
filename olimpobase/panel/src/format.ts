@@ -3,10 +3,12 @@ const dateTime = new Intl.DateTimeFormat('es-HN', { dateStyle: 'medium', timeSty
 
 export const count = (value: unknown) => number.format(Number(value ?? 0))
 
+/** Postgres prints `2026-01-01 10:00:00+00`, which `Date` rejects. */
+export const toDate = (value: unknown) => new Date(String(value).replace(' ', 'T').replace(/([+-]\d\d)$/, '$1:00'))
+
 export function when(value: unknown): string {
   if (!value) return ''
-  // Postgres prints `2026-01-01 10:00:00+00`.
-  const date = new Date(String(value).replace(' ', 'T').replace(/([+-]\d\d)$/, '$1:00'))
+  const date = toDate(value)
   return Number.isNaN(date.getTime()) ? String(value) : dateTime.format(date)
 }
 
